@@ -1,0 +1,6 @@
+{
+  "name": "Arena MOBA 3D",
+  "description": "Jogo MOBA 3D com gameplay estilo League of Legends, com Golem de Ferro e Zac - Tartaruga Ninja.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
