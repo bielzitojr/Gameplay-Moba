@@ -10,7 +10,8 @@ export type ChampionId =
   | 'zombie_king'
   | 'desert_monk'
   | 'berserk'
-  | 'martins';
+  | 'martins'
+  | 'ariana';
 
 export type Team = 'blue' | 'red';
 export type GameMode = 'lane_1v1' | 'training';
@@ -119,6 +120,7 @@ export interface CombatEntity {
   shield: number;
   shieldTimer: number;
   armor: number;
+  magicResist: number;
   ad: number;
   moveSpeed: number;
   attackRange: number;
@@ -144,6 +146,7 @@ export interface CombatEntity {
   // Hard CC states
   qKnockupImmunityTimer: number;
   stunTimer: number;
+  rootTimer: number;
   suppressTimer: number;
   suppressedById: string | null;
 
@@ -162,6 +165,15 @@ export interface CombatEntity {
 
   // Taiga hunt mark
   huntMarkTimer: number;
+
+  // Ariana Drowsy / Sleep / MR Shred
+  drowsyTimer: number;
+  drowsySourceId: string | null;
+  drowsyCastTag: string | null;
+  sleepTimer: number;
+  sleepImmunityTimer: number;
+  mrShredTimer: number;
+  mrShredAmount: number;
 
   mesh: THREE.Group;
   hitFlashTimer: number;
@@ -196,15 +208,25 @@ export interface ChampionUnit extends CombatEntity {
 
   // Iron Golem
   golemQTimer: number;
+  golemQAnimTimer: number;
+  golemQPeakFired: boolean;
   golemWTimer: number;
   golemWDir: { x: number; z: number };
   golemWHitIds: Set<string>;
   golemETimer: number;
+  golemEAnimTimer: number;
+  golemEPeakFired: boolean;
+  golemEShieldPop: number;
   golemESteamTimer: number;
   golemArmorBuffTimer: number;
   golemArmorStacks: number;
   golemScrapDropCooldown: number;
   golemRAnimTimer: number;
+  golemHitTimer: number;
+  golemHitDuration: number;
+  golemHitDirX: number;
+  golemHitDirZ: number;
+  golemAnimPriorityState?: 'action' | 'damage' | 'idle';
 
   // Raku (Zac - Tartaruga Ninja)
   rakuInShell: boolean;
@@ -218,6 +240,8 @@ export interface ChampionUnit extends CombatEntity {
   rakuRProjectileId: string | null;
   rakuBackflipTimer: number;
   rakuAnimSlashTimer: number;
+  rakuQCharges: number;
+  rakuQRechargeTimer: number;
 
   // Engenheiro
   engMarkedTargetId: string | null;
@@ -295,6 +319,13 @@ export interface ChampionUnit extends CombatEntity {
   martinsRSpinTimer: number;
   martinsRTickTimer: number;
   martinsREmpowered: boolean;
+
+  // Ariana
+  arianaButterflyId: string | null;
+  arianaRZoneId: string | null;
+
+  trainingHomePos?: { x: number; z: number };
+  trainingRegenDelay?: number;
 }
 
 export interface MinionUnit extends CombatEntity {
@@ -324,6 +355,16 @@ export interface NexusUnit extends CombatEntity {
 export interface DummyUnit extends CombatEntity {
   kind: 'dummy';
   regenDelayTimer: number;
+  hitAnimTimer: number;
+  critAnimTimer: number;
+  lastHitDirX: number;
+  lastHitDirZ: number;
+  deathAnimTimer: number;
+  deathDirX: number;
+  deathDirZ: number;
+  rebirthAnimTimer: number;
+  wasAirborne: boolean;
+  landBounceTimer: number;
 }
 
 export interface EngineerStructure extends CombatEntity {
@@ -388,7 +429,7 @@ export interface StuckShuriken {
 
 export interface SandZone {
   id: string;
-  kind: 'thorn_patch' | 'sand_prison' | 'quicksand' | 'fire_trail';
+  kind: 'thorn_patch' | 'sand_prison' | 'quicksand' | 'fire_trail' | 'dream_garden';
   ownerId: string;
   team: Team;
   x: number;
@@ -399,7 +440,18 @@ export interface SandZone {
   tickTimer: number;
   qChargedTimer: number; // for E Sand Prison + Q combo
   suppressTargetId: string | null;
+  empowered?: boolean;
   mesh: THREE.Group;
+}
+
+export interface DreamDimensionZone {
+  id: string;
+  ownerId: string;
+  team: Team;
+  x: number;
+  z: number;
+  radius: number;
+  lifeRemaining: number;
 }
 
 export interface SonarBlip {
@@ -424,7 +476,7 @@ export interface ScentMarker {
 
 export interface Projectile {
   id: string;
-  kind: 'auto' | 'turret' | 'raku_q' | 'raku_r' | 'zombie_trident';
+  kind: 'auto' | 'turret' | 'raku_q' | 'raku_r' | 'zombie_trident' | 'ariana_e';
   ownerId: string;
   team: Team;
   x: number;
@@ -432,6 +484,8 @@ export interface Projectile {
   z: number;
   dirX: number;
   dirZ: number;
+  targetDirX?: number;
+  targetDirZ?: number;
   speed: number;
   distanceTraveled: number;
   maxDistance: number;
@@ -440,6 +494,12 @@ export interface Projectile {
   targetId?: string;
   isRiderAttached?: boolean;
   boosted?: boolean;
+  empowered?: boolean;
+  recastsRemaining?: number;
+  recastCount?: number;
+  engVfxTheme?: 'eng_bolt' | 'eng_artillery' | 'eng_support' | 'eng_automaton';
+  zombieEnchant?: ArcaneEnchant;
+  sourceSlot?: AbilitySlot;
   hitIds: Set<string>;
   mesh: THREE.Object3D;
 }
@@ -481,6 +541,8 @@ export interface UnitScreenBar {
   ccImmune?: boolean;
   markedCommand?: boolean;
   huntMarked?: boolean;
+  drowsy?: boolean;
+  sleeping?: boolean;
 }
 
 export interface MinimapEntity {
@@ -499,14 +561,124 @@ export interface ActiveAbilityDisplay {
   color: string;
   cost: number;
   maxCooldown: number;
+  range: number;
+  aoeRadius?: number;
   isPassiveOnly?: boolean;
   recastLabel?: string;
+  charges?: number;
+  maxCharges?: number;
+}
+
+export interface TrainingOptions {
+  combatChampionId: ChampionId | null;
+  zeroCooldowns: boolean;
+  spawnMinions: boolean;
+  enemyLevel: number;
+}
+
+export type ProjectileKind =
+  | 'auto'
+  | 'turret'
+  | 'raku_q'
+  | 'raku_r'
+  | 'zombie_trident'
+  | 'ariana_e';
+
+export interface DevAbilityTune {
+  damageMult: number;
+  cost?: number;
+  cooldown?: number;
+  range?: number;
+  aoeRadius?: number;
+}
+
+export interface DevTransformOffset {
+  x: number;
+  y: number;
+  z: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  scale: number;
+}
+
+export interface DevAttachmentItem {
+  key: string;
+  label: string;
+  visible: boolean;
+  transform: DevTransformOffset;
+}
+
+export interface DevHitLogEntry {
+  id: string;
+  time: number;
+  targetName: string;
+  raw: number;
+  final: number;
+  damageType: 'Físico' | 'Mágico';
+  isAbility: boolean;
+  isCrit: boolean;
+}
+
+export interface DevTelemetryState {
+  dps: number;
+  peakHit: number;
+  totalDamage: number;
+  hitCount: number;
+  recentHits: DevHitLogEntry[];
+}
+
+export interface DevModelViewerState {
+  studioCamera: boolean;
+  targetUnit: 'player' | 'enemy';
+  inspectedEnemyChampId?: ChampionId;
+  turntable: boolean;
+  orbitYaw: number;
+  orbitPitch: number;
+  orbitDistance: number;
+  wireframe: boolean;
+  showBones: boolean;
+  showHitboxes: boolean;
+  showAxes: boolean;
+  forcedTaigaForm: 'auto' | 'human' | 'tiger';
+  forcedRakuShell: 'auto' | 'normal' | 'shell';
+  forcedZombieWeapon: 'auto' | ZombieWeapon;
+  forcedZombieMount: 'auto' | 'mounted' | 'foot';
+}
+
+export interface DevAnimPreviewState {
+  active: boolean;
+  action: string;
+  loop: boolean;
+  speed: number;
+  paused: boolean;
+  progress: number;
+  withVfx?: boolean;
+}
+
+export interface DevStudioState {
+  paused: boolean;
+  timeScale: number;
+  godMode: boolean;
+  projectileSpeedMult: number;
+  projectileKindSpeeds: Record<ProjectileKind, number>;
+  modelViewer: DevModelViewerState;
+  animPreview: DevAnimPreviewState;
+  abilityOverrides: Partial<Record<ChampionId, Partial<Record<AbilitySlot, Partial<DevAbilityTune>>>>>;
+  attachments: DevAttachmentItem[];
+  selectedAttachmentKey: string | null;
+  showSocketProbe: boolean;
+  telemetry: DevTelemetryState;
+  dummyCount: number;
 }
 
 export interface HUDState {
   matchTime: number;
   gameOver: boolean;
   winner: Team | null;
+  isTrainingMode: boolean;
+  trainingOptions: TrainingOptions;
+  devStudio?: DevStudioState;
   blueKills: number;
   redKills: number;
   cameraLocked: boolean;
@@ -541,12 +713,14 @@ export interface HUDState {
     abilityRanks: Record<AbilitySlot, number>;
     cooldowns: Record<AbilitySlot, number>;
     activeAbilities: Record<AbilitySlot, ActiveAbilityDisplay>;
+    passiveRange: number;
     passiveCooldown: number;
     assimilatedPassives: ChampionId[];
     summonerCooldowns: { D: number; F: number };
     items: ShopItem[];
     buffs: Array<{ label: string; remaining: number; color: string }>;
     hasStuckShuriken: boolean;
+    rakuQCharges: number;
     ridingR: boolean;
     inShell: boolean;
     shellTimer: number;
@@ -557,6 +731,8 @@ export interface HUDState {
     monkSandCharges: number;
     berserkFury: number;
     martinsCadence: number;
+    arianaButterflyRecasts: number;
+    arianaDreamActive: boolean;
   };
   enemy: {
     championId: ChampionId;
@@ -570,7 +746,7 @@ export interface HUDState {
     alive: boolean;
     respawnTimer: number;
     items: ShopItem[];
-  };
+  } | null;
   screenBars: UnitScreenBar[];
   floatingTexts: Array<{
     id: string;
@@ -582,6 +758,7 @@ export interface HUDState {
     scale: number;
   }>;
   moleBlindMode: boolean;
+  arianaDreamDistorted: boolean;
   sonarBlips: SonarBlip[];
   scentMarkers: ScentMarker[];
   minimapEntities: MinimapEntity[];

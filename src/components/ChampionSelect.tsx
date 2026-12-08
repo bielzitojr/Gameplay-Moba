@@ -18,6 +18,7 @@ const ALL_CHAMPION_IDS: ChampionId[] = [
   'desert_monk',
   'berserk',
   'martins',
+  'ariana',
 ];
 
 function ChampionEmblem({ id, size = 'md' }: { id: ChampionId; size?: 'sm' | 'md' }) {
@@ -34,6 +35,7 @@ function ChampionEmblem({ id, size = 'md' }: { id: ChampionId; size?: 'sm' | 'md
     desert_monk: 'MD',
     berserk: 'VK',
     martins: 'MT',
+    ariana: 'AR',
   };
 
   if (id === 'iron_golem') {
@@ -80,6 +82,11 @@ function ChampionEmblem({ id, size = 'md' }: { id: ChampionId; size?: 'sm' | 'md
   );
 }
 
+function formatRange(range: number): string {
+  if (range <= 0) return 'Pessoal';
+  return `${Number.isInteger(range) ? range : range.toFixed(1).replace('.', ',')}m`;
+}
+
 export const ChampionSelect: React.FC<ChampionSelectProps> = ({ onStartMatch }) => {
   const [selectedChamp, setSelectedChamp] = useState<ChampionId>('iron_golem');
   const [selectedMode, setSelectedMode] = useState<GameMode>('lane_1v1');
@@ -97,7 +104,7 @@ export const ChampionSelect: React.FC<ChampionSelectProps> = ({ onStartMatch }) 
             Arena MOBA 3D
           </h1>
           <span className="text-xs text-[#94a3b8] hidden sm:inline">
-            10 Campeões · Combate tático estilo League of Legends
+            {ALL_CHAMPION_IDS.length} Campeões · Combate tático estilo League of Legends
           </span>
         </div>
 
@@ -116,14 +123,17 @@ export const ChampionSelect: React.FC<ChampionSelectProps> = ({ onStartMatch }) 
           </button>
           <button
             type="button"
-            onClick={() => setSelectedMode('training')}
+            onClick={() => {
+              setSelectedMode('training');
+              onStartMatch(selectedChamp, 'training');
+            }}
             className={`px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               selectedMode === 'training'
                 ? 'bg-[#c89b3c] text-[#090e14]'
                 : 'text-[#94a3b8] hover:text-[#f0e6d2]'
             }`}
           >
-            Arena de Treino
+            Espaço de Dev
           </button>
         </div>
       </header>
@@ -246,10 +256,15 @@ export const ChampionSelect: React.FC<ChampionSelectProps> = ({ onStartMatch }) 
 
             {/* Passive */}
             <div className="mt-3.5 p-3 rounded-lg bg-[#131d2b] border border-white/10">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#c89b3c]">
-                <span className="font-mono-num">PASSIVA</span>
-                <span aria-hidden="true">·</span>
-                <span className="text-[#f0e6d2] text-sm">{champ.passive.name}</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#c89b3c]">
+                  <span className="font-mono-num">PASSIVA</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#f0e6d2] text-sm">{champ.passive.name}</span>
+                </div>
+                <span className="text-[11px] font-mono-num text-[#94a3b8] shrink-0">
+                  Alcance: {formatRange(champ.passive.range)}
+                </span>
               </div>
               <p className="text-xs text-[#cbd5e1] leading-relaxed mt-1">
                 {champ.passive.fullDesc}
@@ -267,6 +282,13 @@ export const ChampionSelect: React.FC<ChampionSelectProps> = ({ onStartMatch }) 
                 const color = isTiger ? tigerAb.color : ab.color;
                 const cd = isTiger ? tigerAb.cooldowns[0] : ab.cooldowns[0];
                 const cost = isTiger ? tigerAb.costs[0] : ab.costs[0];
+                const rangeValue = isTiger ? tigerAb.range : ab.range;
+                const rangeLabel =
+                  selectedChamp === 'zombie_king' && slot === 'W'
+                    ? '3,8m / 9,5m / 7,5m'
+                    : selectedChamp === 'mole' && slot === 'W'
+                    ? '13,7m–22,5m'
+                    : formatRange(rangeValue);
 
                 return (
                   <div
@@ -294,8 +316,9 @@ export const ChampionSelect: React.FC<ChampionSelectProps> = ({ onStartMatch }) 
                         </div>
                       )}
                     </div>
-                    <div className="mt-2 pt-1.5 border-t border-white/5 flex items-center justify-between text-[11px] font-mono-num text-[#94a3b8]">
+                    <div className="mt-2 pt-1.5 border-t border-white/5 flex items-center justify-between gap-2 text-[11px] font-mono-num text-[#94a3b8]">
                       <span>Recarga: {cd}s</span>
+                      <span>Alcance: {rangeLabel}</span>
                       <span>Custo: {cost}</span>
                     </div>
                   </div>
@@ -310,7 +333,7 @@ export const ChampionSelect: React.FC<ChampionSelectProps> = ({ onStartMatch }) 
               <span>
                 {selectedMode === 'lane_1v1'
                   ? 'Rota completa com tropas, 4 torres, Nexus e rival controlado por IA.'
-                  : 'Modo Treino: todas as habilidades habilitadas no nível máximo, 3.500g e bonecos de treino.'}
+                  : 'Espaço de Dev: visualizador 3D, animações, laboratório de VFX, velocidade de projéteis, ajuste de habilidades, offsets XYZ e telemetria.'}
               </span>
             </div>
 

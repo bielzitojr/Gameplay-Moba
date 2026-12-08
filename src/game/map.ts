@@ -66,32 +66,55 @@ export function buildMobaArena(scene: THREE.Scene, textures: ProceduralTextures)
   waterMesh.position.y = 0.015;
   scene.add(waterMesh);
 
-  // Stone bridge / crossing over river in mid lane
+  // Flush stone bridge crossing over river in mid lane (never occludes ground indicators)
   const bridge = new THREE.Mesh(
-    new THREE.BoxGeometry(10.5, 0.24, 11.2),
-    new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.8, metalness: 0.15 })
+    new THREE.PlaneGeometry(11.4, 10.5),
+    new THREE.MeshStandardMaterial({
+      map: textures.laneStoneMap,
+      color: 0x94a3b8,
+      roughness: 0.78,
+      metalness: 0.14,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
   );
-  bridge.rotation.y = Math.PI / 4;
-  bridge.position.y = 0.05;
+  bridge.rotation.x = -Math.PI / 2;
+  bridge.rotation.z = Math.PI / 4;
+  bridge.position.y = 0.032;
   bridge.receiveShadow = true;
   scene.add(bridge);
 
-  // Base platforms (Blue & Red Fountains)
+  // Base platforms (Blue & Red Fountains - flush with ground)
   const makeBasePlatform = (x: number, z: number, color: number) => {
     const plat = new THREE.Mesh(
-      new THREE.CylinderGeometry(11.5, 12.2, 0.3, 12),
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.72, metalness: 0.2 })
+      new THREE.CircleGeometry(11.8, 24),
+      new THREE.MeshStandardMaterial({
+        color: 0x334155,
+        roughness: 0.75,
+        metalness: 0.2,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      })
     );
-    plat.position.set(x, 0.12, z);
+    plat.rotation.x = -Math.PI / 2;
+    plat.position.set(x, 0.02, z);
     plat.receiveShadow = true;
     scene.add(plat);
 
     const fountainRing = new THREE.Mesh(
       new THREE.RingGeometry(3.2, 3.8, 32),
-      new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.55 })
+      new THREE.MeshBasicMaterial({
+        color,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+      })
     );
     fountainRing.rotation.x = -Math.PI / 2;
-    fountainRing.position.set(x + (x < 0 ? -4 : 4), 0.29, z + (z > 0 ? 4 : -4));
+    fountainRing.position.set(x + (x < 0 ? -4 : 4), 0.04, z + (z > 0 ? 4 : -4));
     scene.add(fountainRing);
   };
 
@@ -240,19 +263,19 @@ export function buildMobaArena(scene: THREE.Scene, textures: ProceduralTextures)
       { x: 24, z: -24, tier: 2 },
     ],
     laneWaypointsBlueToRed: [
-      { x: -24, z: 24 },
-      { x: -12, z: 12 },
+      { x: -21.5, z: 26.5 },
+      { x: -10.5, z: 15.5 },
       { x: 0, z: 0 },
-      { x: 12, z: -12 },
-      { x: 24, z: -24 },
+      { x: 15.5, z: -10.5 },
+      { x: 26.5, z: -21.5 },
       { x: 33, z: -33 },
     ],
     laneWaypointsRedToBlue: [
-      { x: 24, z: -24 },
-      { x: 12, z: -12 },
+      { x: 26.5, z: -21.5 },
+      { x: 15.5, z: -10.5 },
       { x: 0, z: 0 },
-      { x: -12, z: 12 },
-      { x: -24, z: 24 },
+      { x: -10.5, z: 15.5 },
+      { x: -21.5, z: 26.5 },
       { x: -33, z: 33 },
     ],
     playableHalfSize,

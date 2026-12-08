@@ -1,26 +1,60 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 import { ChampionId, Team } from './types';
 import { ProceduralTextures } from './textures';
+import espantalhoUrl from '../../espantalho.glb?url';
+import bonecoPadraoUrl from '../../boneco padrão de testes.glb?url';
 
 /**
  * Modular 3D Character & Prop Model Builders.
- * All champion rigs pivot at bottom-center (y = 0) and expose named sub-groups
- * in `group.userData.rig` so custom imported GLB models can replace them cleanly later.
+ * All 10 champions use the imported `boneco padrão de testes.glb` SkinnedMesh rig
+ * (pivoted at bottom-center y = 0, facing +Z), preserving only champion transformations
+ * (Taiga Tigresa, Raku Casco Retraído, Rei Zumbi Montaria Espectral).
  */
+
+export interface BonePoseBinding {
+  bone: THREE.Object3D;
+  restQuat: THREE.Quaternion;
+  localX: THREE.Vector3;
+  localY: THREE.Vector3;
+  localZ: THREE.Vector3;
+}
 
 export interface BaseBipedRig {
   bodyGroup: THREE.Group;
-  torso: THREE.Group;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
-  leftLeg: THREE.Group;
-  rightLeg: THREE.Group;
+  hips: BonePoseBinding | null;
+  spine: BonePoseBinding | null;
+  spine1: BonePoseBinding | null;
+  spine2: BonePoseBinding | null;
+  head: BonePoseBinding | null;
+  leftShoulder: BonePoseBinding | null;
+  leftArm: BonePoseBinding | null;
+  leftForeArm: BonePoseBinding | null;
+  rightShoulder: BonePoseBinding | null;
+  rightArm: BonePoseBinding | null;
+  rightForeArm: BonePoseBinding | null;
+  leftUpLeg: BonePoseBinding | null;
+  leftLeg: BonePoseBinding | null;
+  rightUpLeg: BonePoseBinding | null;
+  rightLeg: BonePoseBinding | null;
+  rightHandSocket: THREE.Group;
+  backSocket: THREE.Group;
+  rightHandBoneSocket?: THREE.Group;
+  backBoneSocket?: THREE.Group;
+  neckBone?: THREE.Object3D;
+  leftHandBone?: THREE.Object3D;
+  leftPalmBone?: THREE.Object3D;
+  rightHandBone?: THREE.Object3D;
+  rightPalmBone?: THREE.Object3D;
+  leftFootBone?: THREE.Object3D;
+  rightFootBone?: THREE.Object3D;
+  materials: THREE.MeshStandardMaterial[];
+  baseEmissives: THREE.Color[];
 }
 
 export interface GolemRig extends BaseBipedRig {
-  coreGlow: THREE.Mesh;
   shieldAura: THREE.Mesh;
-  qGlowRings: THREE.Mesh[];
 }
 
 export interface RakuRig extends BaseBipedRig {
@@ -51,6 +85,38 @@ export interface DesertMonkRig extends BaseBipedRig {
 export interface MartinsRig extends BaseBipedRig {
   guardAura: THREE.Mesh;
   rodaRing: THREE.Mesh;
+}
+
+export interface ArianaRig extends BaseBipedRig {
+  dreamOrb: THREE.Mesh;
+  dreamHalo: THREE.Mesh;
+}
+
+// Pre-allocated math helpers for zero-GC bone pose application
+const _qRotZ = new THREE.Quaternion();
+const _qRotX = new THREE.Quaternion();
+const _qRotY = new THREE.Quaternion();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpScale = new THREE.Vector3();
+
+/**
+ * Applies model-space Euler rotations (Z first, then X, then Y) to a Mixamo BonePoseBinding.
+ */
+export function setBonePose(
+  binding: BonePoseBinding | null,
+  rotX: number,
+  rotY: number,
+  rotZ: number
+): void {
+  if (!binding) return;
+  _qRotZ.setFromAxisAngle(binding.localZ, rotZ);
+  _qRotX.setFromAxisAngle(binding.localX, rotX);
+  _qRotY.setFromAxisAngle(binding.localY, rotY);
+  binding.bone.quaternion
+    .copy(binding.restQuat)
+    .multiply(_qRotY)
+    .multiply(_qRotX)
+    .multiply(_qRotZ);
 }
 
 function addGroundBase(root: THREE.Group, team: Team, radius: number, textures: ProceduralTextures) {
@@ -131,150 +197,395 @@ export function createShurikenMesh(scale = 1, glowColor = 0x2dd4bf): THREE.Group
   return group;
 }
 
-export function createIronGolemModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const root = new THREE.Group();
-  addGroundBase(root, team, 1.15, textures);
+// ==================== STANDARD GLB CHARACTER LOADER ====================
 
-  const ironMat = new THREE.MeshStandardMaterial({
-    map: textures.metalPlateMap,
-    color: team === 'blue' ? 0x7a8b99 : 0x8b6f6a,
-    metalness: 0.85,
-    roughness: 0.32,
-  });
-  const darkIronMat = new THREE.MeshStandardMaterial({
-    color: 0x262c34,
-    metalness: 0.72,
-    roughness: 0.62,
-  });
-  const brassMat = new THREE.MeshStandardMaterial({
-    color: 0xd97706,
-    metalness: 0.88,
-    roughness: 0.25,
-  });
-  const furnaceMat = new THREE.MeshStandardMaterial({
-    color: 0xff6b00,
-    emissive: 0xff5500,
-    emissiveIntensity: 1.4,
-    roughness: 0.4,
-  });
+let bonecoBufferPromise: Promise<ArrayBuffer> | null = null;
+const bonecoProtoByTextures = new WeakMap<ProceduralTextures, Promise<THREE.Group>>();
+
+function loadNormalizedBonecoPadrao(textures: ProceduralTextures): Promise<THREE.Group> {
+  const existing = bonecoProtoByTextures.get(textures);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    if (!bonecoBufferPromise) {
+      bonecoBufferPromise = fetch(bonecoPadraoUrl).then((res) => {
+        if (!res.ok) throw new Error(`Failed to fetch boneco padrão de testes.glb: ${res.status}`);
+        return res.arrayBuffer();
+      });
+    }
+    const buffer = await bonecoBufferPromise;
+    const loader = new GLTFLoader();
+    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      loader.parse(buffer.slice(0), '', (parsed) => resolve(parsed), reject);
+    });
+
+    const raw = gltf.scene;
+    raw.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        obj.frustumCulled = false;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.envMapIntensity = 0.72;
+          }
+        }
+      }
+    });
+
+    raw.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(raw);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const targetHeight = 2.18;
+    const scale = targetHeight / Math.max(0.01, size.y);
+    raw.scale.setScalar(scale);
+    raw.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+
+    const container = new THREE.Group();
+    container.add(raw);
+    return container;
+  })();
+
+  bonecoProtoByTextures.set(textures, promise);
+  return promise;
+}
+
+function findBoneNode(root: THREE.Group, boneName: string): THREE.Object3D | undefined {
+  return root.getObjectByName(boneName) ?? root.getObjectByName(boneName.replace(/:/g, ''));
+}
+
+function bindBone(refSpace: THREE.Object3D, root: THREE.Group, boneName: string): BonePoseBinding | null {
+  const bone = findBoneNode(root, boneName);
+  if (!bone) return null;
+  const refQuat = new THREE.Quaternion();
+  const boneQuat = new THREE.Quaternion();
+  refSpace.getWorldQuaternion(refQuat);
+  bone.getWorldQuaternion(boneQuat);
+  const relQuat = refQuat.invert().multiply(boneQuat);
+  const invRelQ = relQuat.invert();
+  return {
+    bone,
+    restQuat: bone.quaternion.clone(),
+    localX: new THREE.Vector3(1, 0, 0).applyQuaternion(invRelQ).normalize(),
+    localY: new THREE.Vector3(0, 1, 0).applyQuaternion(invRelQ).normalize(),
+    localZ: new THREE.Vector3(0, 0, 1).applyQuaternion(invRelQ).normalize(),
+  };
+}
+
+function reparentSocketToBone(
+  refSpace: THREE.Object3D,
+  inst: THREE.Group,
+  boneName: string,
+  socket: THREE.Group,
+  offsetLocal: THREE.Vector3
+): THREE.Group | undefined {
+  const bone = findBoneNode(inst, boneName);
+  if (!bone) return undefined;
+  const children = [...socket.children];
+  const refQuat = new THREE.Quaternion();
+  const refScale = new THREE.Vector3();
+  refSpace.getWorldQuaternion(refQuat);
+  refSpace.getWorldScale(refScale);
+  bone.getWorldQuaternion(_tmpQuat);
+  bone.getWorldScale(_tmpScale);
+
+  const relQuat = refQuat.invert().multiply(_tmpQuat);
+  const relScaleX = _tmpScale.x / Math.max(0.001, refScale.x);
+  const relScaleY = _tmpScale.y / Math.max(0.001, refScale.y);
+  const relScaleZ = _tmpScale.z / Math.max(0.001, refScale.z);
+
+  const boneSocket = new THREE.Group();
+  boneSocket.quaternion.copy(relQuat).invert();
+  boneSocket.scale.set(
+    1 / Math.max(0.001, relScaleX),
+    1 / Math.max(0.001, relScaleY),
+    1 / Math.max(0.001, relScaleZ)
+  );
+  boneSocket.position.copy(offsetLocal);
+  bone.add(boneSocket);
+
+  for (const ch of children) {
+    boneSocket.add(ch);
+  }
+  return boneSocket;
+}
+
+function buildStandardGLBBiped(
+  team: Team,
+  textures: ProceduralTextures,
+  radius: number,
+  scale = 1.0
+): { root: THREE.Group; rig: BaseBipedRig } {
+  const root = new THREE.Group();
+  addGroundBase(root, team, radius, textures);
 
   const bodyGroup = new THREE.Group();
+  bodyGroup.scale.setScalar(scale);
   root.add(bodyGroup);
 
-  const makeLeg = (xOffset: number) => {
-    const leg = new THREE.Group();
-    leg.position.set(xOffset, 0.9, 0);
-    const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.55, 0.5), darkIronMat);
-    thigh.position.y = -0.25;
-    thigh.castShadow = true;
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.42, 0.68), ironMat);
-    boot.position.set(0, -0.68, 0.06);
-    boot.castShadow = true;
-    leg.add(thigh, boot);
-    return leg;
+  const rightHandSocket = new THREE.Group();
+  rightHandSocket.position.set(-0.46, 0.95, 0.12);
+  bodyGroup.add(rightHandSocket);
+
+  const backSocket = new THREE.Group();
+  backSocket.position.set(0, 1.32, -0.28);
+  bodyGroup.add(backSocket);
+
+  const rig: BaseBipedRig = {
+    bodyGroup,
+    hips: null,
+    spine: null,
+    spine1: null,
+    spine2: null,
+    head: null,
+    leftShoulder: null,
+    leftArm: null,
+    leftForeArm: null,
+    rightShoulder: null,
+    rightArm: null,
+    rightForeArm: null,
+    leftUpLeg: null,
+    leftLeg: null,
+    rightUpLeg: null,
+    rightLeg: null,
+    rightHandSocket,
+    backSocket,
+    materials: [],
+    baseEmissives: [],
   };
-  const leftLeg = makeLeg(-0.42);
-  const rightLeg = makeLeg(0.42);
-  bodyGroup.add(leftLeg, rightLeg);
 
-  const torso = new THREE.Group();
-  torso.position.y = 1.45;
-  bodyGroup.add(torso);
+  loadNormalizedBonecoPadrao(textures)
+    .then((proto) => {
+      const inst = SkeletonUtils.clone(proto) as THREE.Group;
+      inst.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.frustumCulled = false;
+          if (Array.isArray(obj.material)) {
+            obj.material = obj.material.map((m) => {
+              const cloned = m.clone();
+              if (cloned instanceof THREE.MeshStandardMaterial) {
+                rig.materials.push(cloned);
+                rig.baseEmissives.push(cloned.emissive.clone());
+              }
+              return cloned;
+            });
+          } else if (obj.material) {
+            const cloned = obj.material.clone();
+            obj.material = cloned;
+            if (cloned instanceof THREE.MeshStandardMaterial) {
+              rig.materials.push(cloned);
+              rig.baseEmissives.push(cloned.emissive.clone());
+            }
+          }
+        }
+      });
 
-  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.88, 0.65, 1.15, 6), ironMat);
-  chest.castShadow = true;
-  chest.receiveShadow = true;
-  torso.add(chest);
+      bodyGroup.add(inst);
+      bodyGroup.updateMatrixWorld(true);
 
-  const coreGlow = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.16, 16), furnaceMat);
-  coreGlow.rotation.x = Math.PI / 2;
-  coreGlow.position.set(0, 0.08, 0.66);
-  torso.add(coreGlow);
+      const targetRig = (root.userData.rig as BaseBipedRig) ?? rig;
+      targetRig.hips = bindBone(bodyGroup, inst, 'mixamorigHips');
+      targetRig.spine = bindBone(bodyGroup, inst, 'mixamorigSpine');
+      targetRig.spine1 = bindBone(bodyGroup, inst, 'mixamorigSpine1');
+      targetRig.spine2 = bindBone(bodyGroup, inst, 'mixamorigSpine2');
+      targetRig.head = bindBone(bodyGroup, inst, 'mixamorigHead');
+      targetRig.leftShoulder = bindBone(bodyGroup, inst, 'mixamorigLeftShoulder');
+      targetRig.leftArm = bindBone(bodyGroup, inst, 'mixamorigLeftArm');
+      targetRig.leftForeArm = bindBone(bodyGroup, inst, 'mixamorigLeftForeArm');
+      targetRig.rightShoulder = bindBone(bodyGroup, inst, 'mixamorigRightShoulder');
+      targetRig.rightArm = bindBone(bodyGroup, inst, 'mixamorigRightArm');
+      targetRig.rightForeArm = bindBone(bodyGroup, inst, 'mixamorigRightForeArm');
+      targetRig.leftUpLeg = bindBone(bodyGroup, inst, 'mixamorigLeftUpLeg');
+      targetRig.leftLeg = bindBone(bodyGroup, inst, 'mixamorigLeftLeg');
+      targetRig.rightUpLeg = bindBone(bodyGroup, inst, 'mixamorigRightUpLeg');
+      targetRig.rightLeg = bindBone(bodyGroup, inst, 'mixamorigRightLeg');
 
-  const coreRim = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.06, 8, 20), brassMat);
-  coreRim.position.set(0, 0.08, 0.72);
-  torso.add(coreRim);
+      targetRig.neckBone = findBoneNode(inst, 'mixamorigNeck') ?? findBoneNode(inst, 'mixamorigSpine2');
+      targetRig.leftHandBone = findBoneNode(inst, 'mixamorigLeftHand');
+      targetRig.leftPalmBone = findBoneNode(inst, 'mixamorigLeftHandMiddle1');
+      targetRig.rightHandBone = findBoneNode(inst, 'mixamorigRightHand');
+      targetRig.rightPalmBone = findBoneNode(inst, 'mixamorigRightHandMiddle1');
+      targetRig.leftFootBone = findBoneNode(inst, 'mixamorigLeftFoot');
+      targetRig.rightFootBone = findBoneNode(inst, 'mixamorigRightFoot');
 
-  for (const sx of [-0.36, 0.36]) {
-    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.85, 10), darkIronMat);
-    pipe.position.set(sx, 0.45, -0.58);
-    pipe.rotation.x = -0.28;
-    pipe.castShadow = true;
-    const cap = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.03, 8, 12), brassMat);
-    cap.rotation.x = Math.PI / 2;
-    cap.position.y = 0.42;
-    pipe.add(cap);
-    torso.add(pipe);
+      // Attach right-hand & back sockets directly to Mixamo bones so weapons/shuriken/probes follow animations
+      targetRig.rightHandBoneSocket = reparentSocketToBone(
+        bodyGroup,
+        inst,
+        'mixamorigRightHand',
+        rightHandSocket,
+        new THREE.Vector3(0, 0, 0)
+      );
+      targetRig.backBoneSocket = reparentSocketToBone(
+        bodyGroup,
+        inst,
+        'mixamorigSpine2',
+        backSocket,
+        new THREE.Vector3(0, 0.05, -0.08)
+      );
+
+      // Relax from T-pose immediately
+      setBonePose(targetRig.leftArm, 0, 0, -1.18);
+      setBonePose(targetRig.rightArm, 0, 0, 1.18);
+      setBonePose(targetRig.leftForeArm, 0, -0.28, 0);
+      setBonePose(targetRig.rightForeArm, 0, 0.28, 0);
+    })
+    .catch((err) => {
+      console.error('Erro ao carregar boneco padrão de testes.glb:', err);
+    });
+
+  root.userData.rig = rig;
+  return { root, rig };
+}
+
+export interface BipedVfxAnchors {
+  torsoCenter: THREE.Vector3;
+  neck: THREE.Vector3;
+  leftElbow: THREE.Vector3;
+  rightElbow: THREE.Vector3;
+  leftHand: THREE.Vector3;
+  rightHand: THREE.Vector3;
+  leftHip: THREE.Vector3;
+  rightHip: THREE.Vector3;
+  leftKnee: THREE.Vector3;
+  rightKnee: THREE.Vector3;
+  rightFoot: THREE.Vector3;
+}
+
+export function createEmptyBipedVfxAnchors(): BipedVfxAnchors {
+  return {
+    torsoCenter: new THREE.Vector3(),
+    neck: new THREE.Vector3(),
+    leftElbow: new THREE.Vector3(),
+    rightElbow: new THREE.Vector3(),
+    leftHand: new THREE.Vector3(),
+    rightHand: new THREE.Vector3(),
+    leftHip: new THREE.Vector3(),
+    rightHip: new THREE.Vector3(),
+    leftKnee: new THREE.Vector3(),
+    rightKnee: new THREE.Vector3(),
+    rightFoot: new THREE.Vector3(),
+  };
+}
+
+const _tmpVfxVecA = new THREE.Vector3();
+const _tmpVfxVecB = new THREE.Vector3();
+
+export function computeBipedVfxAnchors(
+  root: THREE.Group,
+  x: number,
+  y: number,
+  z: number,
+  facing: number,
+  out: BipedVfxAnchors
+): void {
+  root.updateMatrixWorld(true);
+  const rig = root.userData.rig as BaseBipedRig | undefined;
+  const sinF = Math.sin(facing);
+  const cosF = Math.cos(facing);
+  // Character local +X = (cosF, 0, -sinF), +Z = (sinF, 0, cosF)
+  const setFallback = (target: THREE.Vector3, lx: number, ly: number, lz: number) => {
+    target.set(x + cosF * lx + sinF * lz, y + ly, z - sinF * lx + cosF * lz);
+  };
+
+  if (rig?.spine1?.bone) {
+    rig.spine1.bone.getWorldPosition(out.torsoCenter);
+  } else {
+    setFallback(out.torsoCenter, 0, 1.15, 0);
   }
 
-  const head = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.5, 0.56), ironMat);
-  head.position.set(0, 0.82, 0.08);
-  head.castShadow = true;
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.08), furnaceMat);
-  visor.position.set(0, 0.84, 0.35);
-  torso.add(head, visor);
+  if (rig?.neckBone) {
+    rig.neckBone.getWorldPosition(out.neck);
+  } else {
+    setFallback(out.neck, 0, 1.65, 0);
+  }
 
-  const qGlowRings: THREE.Mesh[] = [];
-  const makeArm = (side: -1 | 1) => {
-    const arm = new THREE.Group();
-    arm.position.set(side * 1.05, 0.35, 0);
-    const pauldron = new THREE.Mesh(new THREE.DodecahedronGeometry(0.42, 0), brassMat);
-    pauldron.castShadow = true;
-    const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.6, 10), darkIronMat);
-    upper.position.y = -0.38;
-    upper.castShadow = true;
-    const gauntlet = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.65, 0.58), ironMat);
-    gauntlet.position.y = -0.92;
-    gauntlet.castShadow = true;
-    const qRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.38, 0.06, 8, 16),
-      new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.9 })
-    );
-    qRing.rotation.x = Math.PI / 2;
-    qRing.position.y = -0.95;
-    qRing.visible = false;
-    arm.add(pauldron, upper, gauntlet, qRing);
-    qGlowRings.push(qRing);
-    return arm;
-  };
-  const leftArm = makeArm(-1);
-  const rightArm = makeArm(1);
-  torso.add(leftArm, rightArm);
+  if (rig?.leftForeArm?.bone) {
+    rig.leftForeArm.bone.getWorldPosition(out.leftElbow);
+  } else {
+    setFallback(out.leftElbow, 0.42, 1.28, -0.05);
+  }
+  if (rig?.rightForeArm?.bone) {
+    rig.rightForeArm.bone.getWorldPosition(out.rightElbow);
+  } else {
+    setFallback(out.rightElbow, -0.42, 1.28, -0.05);
+  }
 
+  if (rig?.leftHandBone) {
+    rig.leftHandBone.getWorldPosition(out.leftHand);
+    if (rig.leftPalmBone) {
+      rig.leftPalmBone.getWorldPosition(_tmpVfxVecA);
+      out.leftHand.lerp(_tmpVfxVecA, 0.5);
+    }
+  } else {
+    setFallback(out.leftHand, 0.48, 0.96, 0.14);
+  }
+
+  if (rig?.rightHandBone) {
+    rig.rightHandBone.getWorldPosition(out.rightHand);
+    if (rig.rightPalmBone) {
+      rig.rightPalmBone.getWorldPosition(_tmpVfxVecA);
+      out.rightHand.lerp(_tmpVfxVecA, 0.5);
+    }
+  } else {
+    setFallback(out.rightHand, -0.48, 0.96, 0.14);
+  }
+
+  if (rig?.hips?.bone && rig.leftUpLeg?.bone) {
+    rig.hips.bone.getWorldPosition(_tmpVfxVecA);
+    rig.leftUpLeg.bone.getWorldPosition(_tmpVfxVecB);
+    out.leftHip.copy(_tmpVfxVecA).lerp(_tmpVfxVecB, 0.8);
+  } else {
+    setFallback(out.leftHip, 0.24, 1.0, 0);
+  }
+
+  if (rig?.hips?.bone && rig.rightUpLeg?.bone) {
+    rig.hips.bone.getWorldPosition(_tmpVfxVecA);
+    rig.rightUpLeg.bone.getWorldPosition(_tmpVfxVecB);
+    out.rightHip.copy(_tmpVfxVecA).lerp(_tmpVfxVecB, 0.8);
+  } else {
+    setFallback(out.rightHip, -0.24, 1.0, 0);
+  }
+
+  if (rig?.leftLeg?.bone) {
+    rig.leftLeg.bone.getWorldPosition(out.leftKnee);
+  } else {
+    setFallback(out.leftKnee, 0.18, 0.54, 0.05);
+  }
+
+  if (rig?.rightLeg?.bone) {
+    rig.rightLeg.bone.getWorldPosition(out.rightKnee);
+  } else {
+    setFallback(out.rightKnee, -0.18, 0.54, 0.05);
+  }
+
+  if (rig?.rightFootBone) {
+    rig.rightFootBone.getWorldPosition(out.rightFoot);
+  } else {
+    setFallback(out.rightFoot, -0.2, 0.12, 0.12);
+  }
+}
+
+function attachGolemOverlays(root: THREE.Group, baseRig: BaseBipedRig): GolemRig {
   const shieldAura = new THREE.Mesh(
     new THREE.SphereGeometry(1.45, 24, 18),
     new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.2, wireframe: true })
   );
-  shieldAura.position.y = 1.25;
+  shieldAura.position.y = 1.2;
   shieldAura.visible = false;
   root.add(shieldAura);
 
-  const rig: GolemRig = {
-    bodyGroup,
-    torso,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg,
-    coreGlow,
-    shieldAura,
-    qGlowRings,
-  };
+  const rig = Object.assign(baseRig, { shieldAura }) as GolemRig;
   root.userData.rig = rig;
-  return root;
+  return rig;
 }
 
-export function createRakuTurtleModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const root = new THREE.Group();
-  addGroundBase(root, team, 1.05, textures);
-
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0x2d936c, roughness: 0.68, metalness: 0.05 });
-  const clothMat = new THREE.MeshStandardMaterial({ color: 0x181f2a, roughness: 0.85, metalness: 0.05 });
-  const bandMat = new THREE.MeshStandardMaterial({
-    color: team === 'blue' ? 0x0ea5e9 : 0xe11d48,
-    roughness: 0.6,
-    metalness: 0.1,
-  });
+function attachRakuOverlays(root: THREE.Group, baseRig: BaseBipedRig, textures: ProceduralTextures): RakuRig {
   const shellMat = new THREE.MeshStandardMaterial({
     map: textures.turtleShellMap,
     color: 0x346751,
@@ -283,99 +594,19 @@ export function createRakuTurtleModel(team: Team, textures: ProceduralTextures):
   });
   const plastronMat = new THREE.MeshStandardMaterial({ color: 0xc2a86e, roughness: 0.65, metalness: 0.05 });
 
-  const bodyGroup = new THREE.Group();
-  root.add(bodyGroup);
-
-  const makeLeg = (xOffset: number) => {
-    const leg = new THREE.Group();
-    leg.position.set(xOffset, 0.72, 0);
-    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.36, 4, 8), skinMat);
-    shin.position.y = -0.32;
-    shin.castShadow = true;
-    const wrap = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.19, 0.25, 10), clothMat);
-    wrap.position.y = -0.45;
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.16, 0.38), clothMat);
-    foot.position.set(0, -0.63, 0.08);
-    foot.castShadow = true;
-    leg.add(shin, wrap, foot);
-    return leg;
-  };
-  const leftLeg = makeLeg(-0.32);
-  const rightLeg = makeLeg(0.32);
-  bodyGroup.add(leftLeg, rightLeg);
-
-  const torso = new THREE.Group();
-  torso.position.y = 1.15;
-  bodyGroup.add(torso);
-
-  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.42, 0.9, 10), plastronMat);
-  chest.scale.set(1, 1, 0.7);
-  chest.castShadow = true;
-  torso.add(chest);
-
-  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.49, 0.49, 0.16, 12), clothMat);
-  belt.scale.set(1, 1, 0.76);
-  belt.position.y = -0.25;
-  torso.add(belt);
-
-  const shellDome = new THREE.Mesh(new THREE.SphereGeometry(0.68, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), shellMat);
-  shellDome.rotation.x = -Math.PI / 2;
-  shellDome.scale.set(0.95, 1.18, 0.8);
-  shellDome.position.set(0, 0.04, -0.14);
-  shellDome.castShadow = true;
-  torso.add(shellDome);
-
-  const backShuriken = createShurikenMesh(0.85, 0x2dd4bf);
+  const backShuriken = createShurikenMesh(0.75, 0x2dd4bf);
   backShuriken.rotation.x = Math.PI / 2;
   backShuriken.rotation.z = 0.35;
-  backShuriken.position.set(0, 0.1, -0.62);
-  torso.add(backShuriken);
+  backShuriken.position.set(0, 0.04, -0.18);
+  baseRig.backSocket.add(backShuriken);
 
   const frontSpinShuriken = createShurikenMesh(1.35, 0x14b8a6);
   frontSpinShuriken.rotation.z = Math.PI / 2;
-  frontSpinShuriken.position.set(0, 0.1, 1.15);
+  frontSpinShuriken.position.set(0, 1.15, 1.15);
   frontSpinShuriken.visible = false;
-  torso.add(frontSpinShuriken);
+  root.add(frontSpinShuriken);
 
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 16, 14), skinMat);
-  head.position.set(0, 0.68, 0.08);
-  head.castShadow = true;
-  const headband = new THREE.Mesh(new THREE.CylinderGeometry(0.33, 0.33, 0.13, 16), bandMat);
-  headband.position.set(0, 0.74, 0.08);
-  const eyeLeft = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.04, 0.05), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-  eyeLeft.position.set(-0.11, 0.73, 0.38);
-  const eyeRight = eyeLeft.clone();
-  eyeRight.position.x = 0.11;
-  const ribbon1 = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.04, 0.45), bandMat);
-  ribbon1.position.set(-0.1, 0.68, -0.3);
-  ribbon1.rotation.y = 0.35;
-  ribbon1.rotation.x = -0.35;
-  const ribbon2 = ribbon1.clone();
-  ribbon2.position.x = 0.1;
-  ribbon2.rotation.y = -0.35;
-  torso.add(head, headband, eyeLeft, eyeRight, ribbon1, ribbon2);
-
-  const makeArm = (side: -1 | 1) => {
-    const arm = new THREE.Group();
-    arm.position.set(side * 0.62, 0.25, 0);
-    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.38, 4, 8), skinMat);
-    upper.position.y = -0.24;
-    upper.castShadow = true;
-    const glove = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.14, 0.25, 8), clothMat);
-    glove.position.y = -0.52;
-    const kunai = new THREE.Mesh(
-      new THREE.ConeGeometry(0.06, 0.45, 4),
-      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.9, roughness: 0.2 })
-    );
-    kunai.rotation.x = Math.PI / 2;
-    kunai.position.set(0, -0.58, 0.26);
-    arm.add(upper, glove, kunai);
-    return arm;
-  };
-  const leftArm = makeArm(-1);
-  const rightArm = makeArm(1);
-  torso.add(leftArm, rightArm);
-
+  // Casco Retraído (Transformação de Raku no Casco)
   const retractedShell = new THREE.Group();
   retractedShell.position.y = 0.55;
   retractedShell.visible = false;
@@ -391,235 +622,19 @@ export function createRakuTurtleModel(team: Team, textures: ProceduralTextures):
   retractedShell.add(domeTop, shellRim, shellBase);
   root.add(retractedShell);
 
-  const rig: RakuRig = {
-    bodyGroup,
-    torso,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg,
+  const rig = Object.assign(baseRig, {
     backShuriken,
     frontSpinShuriken,
     retractedShell,
-  };
+  }) as RakuRig;
   root.userData.rig = rig;
-  return root;
+  return rig;
 }
 
-function buildStandardBiped(
-  team: Team,
-  textures: ProceduralTextures,
-  opts: {
-    radius: number;
-    scale?: number;
-    torsoColor: number;
-    limbColor: number;
-    accentColor: number;
-    headColor?: number;
-    metalness?: number;
-    roughness?: number;
-  }
-): { root: THREE.Group; rig: BaseBipedRig } {
-  const root = new THREE.Group();
-  addGroundBase(root, team, opts.radius, textures);
-  const s = opts.scale ?? 1;
-
-  const torsoMat = new THREE.MeshStandardMaterial({
-    color: opts.torsoColor,
-    metalness: opts.metalness ?? 0.35,
-    roughness: opts.roughness ?? 0.5,
-  });
-  const limbMat = new THREE.MeshStandardMaterial({
-    color: opts.limbColor,
-    metalness: 0.15,
-    roughness: 0.72,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: opts.accentColor,
-    metalness: 0.7,
-    roughness: 0.25,
-    emissive: opts.accentColor,
-    emissiveIntensity: 0.25,
-  });
-  const headMat = new THREE.MeshStandardMaterial({
-    color: opts.headColor ?? opts.limbColor,
-    roughness: 0.6,
-    metalness: 0.15,
-  });
-
-  const bodyGroup = new THREE.Group();
-  bodyGroup.scale.setScalar(s);
-  root.add(bodyGroup);
-
-  const makeLeg = (x: number) => {
-    const leg = new THREE.Group();
-    leg.position.set(x, 0.78, 0);
-    const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.13, 0.62, 8), limbMat);
-    shin.position.y = -0.32;
-    shin.castShadow = true;
-    const boot = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.34), accentMat);
-    boot.position.set(0, -0.68, 0.06);
-    boot.castShadow = true;
-    leg.add(shin, boot);
-    return leg;
-  };
-  const leftLeg = makeLeg(-0.26);
-  const rightLeg = makeLeg(0.26);
-  bodyGroup.add(leftLeg, rightLeg);
-
-  const torso = new THREE.Group();
-  torso.position.y = 1.25;
-  bodyGroup.add(torso);
-
-  const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.34, 0.88, 8), torsoMat);
-  chest.castShadow = true;
-  torso.add(chest);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 12), headMat);
-  head.position.y = 0.7;
-  head.castShadow = true;
-  torso.add(head);
-
-  const makeArm = (side: -1 | 1) => {
-    const arm = new THREE.Group();
-    arm.position.set(side * 0.56, 0.28, 0);
-    const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), accentMat);
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.11, 0.6, 8), limbMat);
-    forearm.position.y = -0.32;
-    forearm.castShadow = true;
-    arm.add(pauldron, forearm);
-    return arm;
-  };
-  const leftArm = makeArm(-1);
-  const rightArm = makeArm(1);
-  torso.add(leftArm, rightArm);
-
-  const rig: BaseBipedRig = { bodyGroup, torso, leftArm, rightArm, leftLeg, rightLeg };
-  root.userData.rig = rig;
-  return { root, rig };
-}
-
-export function createEngineerModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const { root, rig } = buildStandardBiped(team, textures, {
-    radius: 0.95,
-    torsoColor: 0x1e3a5f,
-    limbColor: 0x334155,
-    accentColor: 0x38bdf8,
-    headColor: 0xe2c799,
-    metalness: 0.55,
-    roughness: 0.4,
-  });
-  // Goggles, tech backpack & wrench
-  const goggles = new THREE.Mesh(
-    new THREE.BoxGeometry(0.42, 0.12, 0.16),
-    new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.9 })
-  );
-  goggles.position.set(0, 0.72, 0.22);
-  const pack = new THREE.Mesh(
-    new THREE.BoxGeometry(0.55, 0.62, 0.34),
-    new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.8, roughness: 0.25 })
-  );
-  pack.position.set(0, 0.05, -0.4);
-  pack.castShadow = true;
-  const wrench = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.06, 0.06, 0.85, 8),
-    new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.9, roughness: 0.2 })
-  );
-  wrench.rotation.x = Math.PI / 2;
-  wrench.position.set(0, -0.58, 0.32);
-  rig.rightArm.add(wrench);
-  rig.torso.add(goggles, pack);
-  return root;
-}
-
-export function createMoleModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const { root, rig } = buildStandardBiped(team, textures, {
-    radius: 1.0,
-    scale: 1.05,
-    torsoColor: 0x452b1b,
-    limbColor: 0x5c3c28,
-    accentColor: 0xf97316,
-    headColor: 0x3b2416,
-    metalness: 0.1,
-    roughness: 0.85,
-  });
-  // Snout + huge digging claws
-  const snout = new THREE.Mesh(
-    new THREE.ConeGeometry(0.16, 0.34, 8),
-    new THREE.MeshStandardMaterial({ color: 0xfdba74, roughness: 0.7 })
-  );
-  snout.rotation.x = Math.PI / 2;
-  snout.position.set(0, 0.66, 0.32);
-  rig.torso.add(snout);
-
-  const clawMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.85, roughness: 0.22 });
-  for (const arm of [rig.leftArm, rig.rightArm]) {
-    for (const ox of [-0.08, 0, 0.08]) {
-      const claw = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.42, 4), clawMat);
-      claw.rotation.x = Math.PI / 2;
-      claw.position.set(ox, -0.62, 0.22);
-      arm.add(claw);
-    }
-  }
-  return root;
-}
-
-export function createMimicModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const { root, rig } = buildStandardBiped(team, textures, {
-    radius: 0.95,
-    torsoColor: 0x4c1d95,
-    limbColor: 0x1e1b4b,
-    accentColor: 0xc084fc,
-    headColor: 0xe2e8f0,
-    metalness: 0.45,
-    roughness: 0.35,
-  });
-  // Faceless glowing mask + floating mirror shards
-  const mask = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24, 0.2, 0.36, 6),
-    new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xa855f7, emissiveIntensity: 0.55, roughness: 0.15 })
-  );
-  mask.position.set(0, 0.7, 0.1);
-  rig.torso.add(mask);
-
-  for (const angle of [0, 2.1, 4.2]) {
-    const shard = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.16, 0),
-      new THREE.MeshStandardMaterial({ color: 0xe879f9, emissive: 0xc084fc, emissiveIntensity: 0.8, metalness: 0.8, roughness: 0.15 })
-    );
-    shard.position.set(Math.cos(angle) * 0.72, 0.2, Math.sin(angle) * 0.72);
-    rig.torso.add(shard);
-  }
-  return root;
-}
-
-export function createTaigaModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const { root, rig: baseRig } = buildStandardBiped(team, textures, {
-    radius: 1.0,
-    torsoColor: 0x9f1239,
-    limbColor: 0xfde68a,
-    accentColor: 0xfb7185,
-    headColor: 0xfde68a,
-    metalness: 0.4,
-    roughness: 0.45,
-  });
-
-  // Human Paladin Scythe on right arm
+function attachTaigaOverlays(root: THREE.Group, baseRig: BaseBipedRig): TaigaRig {
   const humanGroup = baseRig.bodyGroup;
-  const staff = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.04, 0.04, 1.85, 8),
-    new THREE.MeshStandardMaterial({ color: 0xd97706, metalness: 0.85, roughness: 0.25 })
-  );
-  staff.rotation.x = Math.PI / 2;
-  staff.position.set(0, -0.52, 0.4);
-  const scytheBlade = new THREE.Mesh(
-    new THREE.BoxGeometry(0.85, 0.06, 0.22),
-    new THREE.MeshStandardMaterial({ color: 0xf43f5e, emissive: 0xe11d48, emissiveIntensity: 0.75, metalness: 0.7, roughness: 0.2 })
-  );
-  scytheBlade.position.set(0.32, -0.52, 1.2);
-  baseRig.rightArm.add(staff, scytheBlade);
 
-  // Tiger Form Group (hidden until 100% Essence)
+  // Forma de Tigresa Divina (Transformação da Passiva ao atingir 100% Essência)
   const tigerGroup = new THREE.Group();
   tigerGroup.visible = false;
   root.add(tigerGroup);
@@ -679,73 +694,62 @@ export function createTaigaModel(team: Team, textures: ProceduralTextures): THRE
   shieldOrb.visible = false;
   root.add(shieldOrb);
 
-  const rig: TaigaRig = {
-    ...baseRig,
+  const rig = Object.assign(baseRig, {
     humanGroup,
     tigerGroup,
     tigerLegs,
     shieldOrb,
-  };
+  }) as TaigaRig;
   root.userData.rig = rig;
-  return root;
+  return rig;
 }
 
-export function createZombieKingModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const { root, rig: baseRig } = buildStandardBiped(team, textures, {
-    radius: 1.1,
-    scale: 1.12,
-    torsoColor: 0x1e293b,
-    limbColor: 0x4d7c0f,
-    accentColor: 0x84cc16,
-    headColor: 0x3f6212,
-    metalness: 0.6,
-    roughness: 0.4,
+function attachZombieKingOverlays(root: THREE.Group, baseRig: BaseBipedRig): ZombieKingRig {
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.9, roughness: 0.22 });
+  const necroMat = new THREE.MeshStandardMaterial({
+    color: 0x84cc16,
+    emissive: 0x65a30d,
+    emissiveIntensity: 0.75,
+    metalness: 0.5,
+    roughness: 0.25,
   });
 
-  // Bone Crown
-  const crown = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.32, 0.26, 0.22, 6),
-    new THREE.MeshStandardMaterial({ color: 0xeab308, metalness: 0.85, roughness: 0.25 })
-  );
-  crown.position.set(0, 0.96, 0);
-  baseRig.torso.add(crown);
-
-  const steelMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.9, roughness: 0.22 });
-
-  // 1. Sword
+  // 1. Espada
   const swordMesh = new THREE.Group();
-  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.06, 1.35), steelMat);
-  blade.position.set(0, -0.55, 0.72);
-  swordMesh.add(blade);
-  baseRig.rightArm.add(swordMesh);
+  const sBlade = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 1.35), steelMat);
+  sBlade.position.set(0, 0, 0.72);
+  const sGuard = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.08, 0.08), necroMat);
+  sGuard.position.set(0, 0, 0.14);
+  swordMesh.add(sBlade, sGuard);
+  baseRig.rightHandSocket.add(swordMesh);
 
-  // 2. Trident
+  // 2. Tridente
   const tridentMesh = new THREE.Group();
-  const tShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.75, 6), steelMat);
+  const tShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.75, 6), steelMat);
   tShaft.rotation.x = Math.PI / 2;
-  tShaft.position.set(0, -0.55, 0.65);
-  const tCross = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.05, 0.06), steelMat);
-  tCross.position.set(0, -0.55, 1.48);
+  tShaft.position.set(0, 0, 0.65);
+  const tCross = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.05, 0.06), necroMat);
+  tCross.position.set(0, 0, 1.48);
   tridentMesh.add(tShaft, tCross);
-  for (const px of [-0.2, 0, 0.2]) {
-    const prong = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.35, 4), steelMat);
+  for (const px of [-0.18, 0, 0.18]) {
+    const prong = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.35, 4), necroMat);
     prong.rotation.x = Math.PI / 2;
-    prong.position.set(px, -0.55, 1.66);
+    prong.position.set(px, 0, 1.66);
     tridentMesh.add(prong);
   }
   tridentMesh.visible = false;
-  baseRig.rightArm.add(tridentMesh);
+  baseRig.rightHandSocket.add(tridentMesh);
 
-  // 3. Lance
+  // 3. Lança
   const lanceMesh = new THREE.Group();
-  const lCone = new THREE.Mesh(new THREE.ConeGeometry(0.15, 1.95, 8), steelMat);
+  const lCone = new THREE.Mesh(new THREE.ConeGeometry(0.14, 1.95, 8), steelMat);
   lCone.rotation.x = Math.PI / 2;
-  lCone.position.set(0, -0.55, 0.95);
+  lCone.position.set(0, 0, 0.95);
   lanceMesh.add(lCone);
   lanceMesh.visible = false;
-  baseRig.rightArm.add(lanceMesh);
+  baseRig.rightHandSocket.add(lanceMesh);
 
-  // Spectral Mount (for Passive Última Investida)
+  // Montaria Espectral (Transformação Passiva <28% HP)
   const mountGroup = new THREE.Group();
   mountGroup.visible = false;
   const specMat = new THREE.MeshStandardMaterial({
@@ -764,44 +768,25 @@ export function createZombieKingModel(team: Team, textures: ProceduralTextures):
   root.add(mountGroup);
 
   const enchantGlow = new THREE.Mesh(
-    new THREE.SphereGeometry(0.35, 10, 10),
-    new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.5 })
+    new THREE.SphereGeometry(0.32, 10, 10),
+    new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.45 })
   );
-  enchantGlow.position.set(0, -0.55, 0.95);
+  enchantGlow.position.set(0, 0, 0.95);
   enchantGlow.visible = false;
-  baseRig.rightArm.add(enchantGlow);
+  baseRig.rightHandSocket.add(enchantGlow);
 
-  const rig: ZombieKingRig = {
-    ...baseRig,
+  const rig = Object.assign(baseRig, {
     swordMesh,
     tridentMesh,
     lanceMesh,
     mountGroup,
     enchantGlow,
-  };
+  }) as ZombieKingRig;
   root.userData.rig = rig;
-  return root;
+  return rig;
 }
 
-export function createDesertMonkModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const { root, rig: baseRig } = buildStandardBiped(team, textures, {
-    radius: 0.95,
-    torsoColor: 0xb45309,
-    limbColor: 0xd97706,
-    accentColor: 0xfde047,
-    headColor: 0x92400e,
-    metalness: 0.2,
-    roughness: 0.65,
-  });
-  // Hood & Scarf
-  const hood = new THREE.Mesh(
-    new THREE.ConeGeometry(0.38, 0.55, 8),
-    new THREE.MeshStandardMaterial({ color: 0xfef08a, roughness: 0.85 })
-  );
-  hood.position.set(0, 0.82, -0.02);
-  baseRig.torso.add(hood);
-
-  // Orbiting Sand Shields (2 charges)
+function attachDesertMonkOverlays(root: THREE.Group, baseRig: BaseBipedRig): DesertMonkRig {
   const sandShieldOrbit = new THREE.Group();
   sandShieldOrbit.position.y = 1.25;
   const orbMat = new THREE.MeshStandardMaterial({ color: 0xfde047, emissive: 0xeab308, emissiveIntensity: 0.8 });
@@ -813,50 +798,12 @@ export function createDesertMonkModel(team: Team, textures: ProceduralTextures):
   }
   root.add(sandShieldOrbit);
 
-  const rig: DesertMonkRig = { ...baseRig, sandShieldOrbit };
+  const rig = Object.assign(baseRig, { sandShieldOrbit }) as DesertMonkRig;
   root.userData.rig = rig;
-  return root;
+  return rig;
 }
 
-export function createBerserkModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const { root, rig } = buildStandardBiped(team, textures, {
-    radius: 1.2,
-    scale: 1.24,
-    torsoColor: 0x7f1d1d,
-    limbColor: 0x9a3412,
-    accentColor: 0xef4444,
-    headColor: 0x7c2d12,
-    metalness: 0.4,
-    roughness: 0.55,
-  });
-  // Horned Helmet
-  const hornMat = new THREE.MeshStandardMaterial({ color: 0xfef2f2, roughness: 0.35, metalness: 0.2 });
-  for (const side of [-1, 1]) {
-    const horn = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.45, 6), hornMat);
-    horn.position.set(side * 0.28, 0.92, 0);
-    horn.rotation.z = -side * 0.65;
-    rig.torso.add(horn);
-  }
-  return root;
-}
-
-export function createMartinsModel(team: Team, textures: ProceduralTextures): THREE.Group {
-  const { root, rig: baseRig } = buildStandardBiped(team, textures, {
-    radius: 0.95,
-    torsoColor: 0xfef08a,
-    limbColor: 0x78350f,
-    accentColor: 0xeab308,
-    headColor: 0x78350f,
-    metalness: 0.25,
-    roughness: 0.55,
-  });
-  const sash = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.44, 0.46, 0.22, 12),
-    new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.65 })
-  );
-  sash.position.y = -0.26;
-  baseRig.torso.add(sash);
-
+function attachMartinsOverlays(root: THREE.Group, baseRig: BaseBipedRig): MartinsRig {
   const guardAura = new THREE.Mesh(
     new THREE.CylinderGeometry(0.95, 0.95, 1.7, 16, 1, true),
     new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.32, side: THREE.DoubleSide })
@@ -874,9 +821,41 @@ export function createMartinsModel(team: Team, textures: ProceduralTextures): TH
   rodaRing.visible = false;
   root.add(rodaRing);
 
-  const rig: MartinsRig = { ...baseRig, guardAura, rodaRing };
+  const rig = Object.assign(baseRig, { guardAura, rodaRing }) as MartinsRig;
   root.userData.rig = rig;
-  return root;
+  return rig;
+}
+
+function attachArianaOverlays(root: THREE.Group, baseRig: BaseBipedRig): ArianaRig {
+  const dreamOrb = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.18, 1),
+    new THREE.MeshStandardMaterial({
+      color: 0xf5d0fe,
+      emissive: 0xc084fc,
+      emissiveIntensity: 1.1,
+      roughness: 0.15,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.9,
+    })
+  );
+  dreamOrb.position.set(-0.55, 1.58, 0.25);
+  root.add(dreamOrb);
+
+  const dreamHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(0.46, 0.025, 8, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0xe879f9,
+      transparent: true,
+      opacity: 0.72,
+    })
+  );
+  dreamHalo.position.set(0, 1.35, -0.22);
+  root.add(dreamHalo);
+
+  const rig = Object.assign(baseRig, { dreamOrb, dreamHalo }) as ArianaRig;
+  root.userData.rig = rig;
+  return rig;
 }
 
 export function createChampionModelById(
@@ -884,28 +863,155 @@ export function createChampionModelById(
   team: Team,
   textures: ProceduralTextures
 ): THREE.Group {
+  const radiusMap: Record<ChampionId, number> = {
+    iron_golem: 1.15,
+    raku_turtle: 1.05,
+    engineer: 0.95,
+    mole: 1.0,
+    mimic: 0.95,
+    taiga: 1.0,
+    zombie_king: 1.1,
+    desert_monk: 0.95,
+    berserk: 1.2,
+    martins: 0.95,
+    ariana: 0.95,
+  };
+  const scaleMap: Record<ChampionId, number> = {
+    iron_golem: 1.08,
+    raku_turtle: 1.0,
+    engineer: 0.98,
+    mole: 1.02,
+    mimic: 0.98,
+    taiga: 1.0,
+    zombie_king: 1.08,
+    desert_monk: 0.98,
+    berserk: 1.15,
+    martins: 0.98,
+    ariana: 0.96,
+  };
+
+  const { root, rig } = buildStandardGLBBiped(team, textures, radiusMap[championId], scaleMap[championId]);
+
   switch (championId) {
     case 'iron_golem':
-      return createIronGolemModel(team, textures);
+      attachGolemOverlays(root, rig);
+      break;
     case 'raku_turtle':
-      return createRakuTurtleModel(team, textures);
-    case 'engineer':
-      return createEngineerModel(team, textures);
-    case 'mole':
-      return createMoleModel(team, textures);
-    case 'mimic':
-      return createMimicModel(team, textures);
+      attachRakuOverlays(root, rig, textures);
+      break;
     case 'taiga':
-      return createTaigaModel(team, textures);
+      attachTaigaOverlays(root, rig);
+      break;
     case 'zombie_king':
-      return createZombieKingModel(team, textures);
+      attachZombieKingOverlays(root, rig);
+      break;
     case 'desert_monk':
-      return createDesertMonkModel(team, textures);
-    case 'berserk':
-      return createBerserkModel(team, textures);
+      attachDesertMonkOverlays(root, rig);
+      break;
     case 'martins':
-      return createMartinsModel(team, textures);
+      attachMartinsOverlays(root, rig);
+      break;
+    case 'ariana':
+      attachArianaOverlays(root, rig);
+      break;
+    default:
+      break;
   }
+
+  return root;
+}
+
+export interface DevObjectEntry {
+  key: string;
+  label: string;
+  obj: THREE.Object3D;
+}
+
+function recordDevBaseTransform(obj: THREE.Object3D): void {
+  if (!obj.userData.devBaseTransform) {
+    obj.userData.devBaseTransform = {
+      x: obj.position.x,
+      y: obj.position.y,
+      z: obj.position.z,
+      rx: obj.rotation.x,
+      ry: obj.rotation.y,
+      rz: obj.rotation.z,
+      scale: obj.scale.x,
+    };
+  }
+}
+
+export function collectChampionAttachments(championId: ChampionId, root: THREE.Group): DevObjectEntry[] {
+  const rig = root.userData.rig as BaseBipedRig | undefined;
+  if (!rig) return [];
+
+  const entries: DevObjectEntry[] = [];
+  const push = (key: string, label: string, obj: THREE.Object3D | undefined | null) => {
+    if (!obj) return;
+    recordDevBaseTransform(obj);
+    entries.push({ key, label, obj });
+  };
+
+  push('bodyGroup', 'Corpo Principal (GLB)', rig.bodyGroup);
+  push('rightHandSocket', 'Socket Mão Direita', rig.rightHandBoneSocket ?? rig.rightHandSocket);
+  push('backSocket', 'Socket Costas', rig.backBoneSocket ?? rig.backSocket);
+
+  if (championId === 'iron_golem') {
+    const gRig = rig as GolemRig;
+    push('shieldAura', 'Aura Escudo (E)', gRig.shieldAura);
+  } else if (championId === 'raku_turtle') {
+    const rRig = rig as RakuRig;
+    push('backShuriken', 'Shuriken das Costas', rRig.backShuriken);
+    push('frontSpinShuriken', 'Shuriken Frontal (E)', rRig.frontSpinShuriken);
+    push('retractedShell', 'Casco Retraído (Passiva)', rRig.retractedShell);
+  } else if (championId === 'taiga') {
+    const tRig = rig as TaigaRig;
+    push('tigerGroup', 'Forma Tigresa (Passiva)', tRig.tigerGroup);
+    push('shieldOrb', 'Orbe Escudo (W)', tRig.shieldOrb);
+  } else if (championId === 'zombie_king') {
+    const zRig = rig as ZombieKingRig;
+    push('swordMesh', 'Espada', zRig.swordMesh);
+    push('tridentMesh', 'Tridente', zRig.tridentMesh);
+    push('lanceMesh', 'Lança', zRig.lanceMesh);
+    push('enchantGlow', 'Brilho Encantamento (Q)', zRig.enchantGlow);
+    push('mountGroup', 'Montaria Espectral', zRig.mountGroup);
+  } else if (championId === 'desert_monk') {
+    const dRig = rig as DesertMonkRig;
+    push('sandShieldOrbit', 'Órbita Escudos de Areia', dRig.sandShieldOrbit);
+  } else if (championId === 'martins') {
+    const mRig = rig as MartinsRig;
+    push('guardAura', 'Aura Guarda de Ferro (W)', mRig.guardAura);
+    push('rodaRing', 'Anel Roda Mortal (R)', mRig.rodaRing);
+  } else if (championId === 'ariana') {
+    const aRig = rig as ArianaRig;
+    push('dreamOrb', 'Orbe Onírico', aRig.dreamOrb);
+    push('dreamHalo', 'Halo Onírico', aRig.dreamHalo);
+  }
+
+  return entries;
+}
+
+export function resetDevObjectTransform(obj: THREE.Object3D): void {
+  const base = obj.userData.devBaseTransform as
+    | { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number }
+    | undefined;
+  if (!base) return;
+  obj.position.set(base.x, base.y, base.z);
+  obj.rotation.set(base.rx, base.ry, base.rz);
+  obj.scale.setScalar(base.scale);
+}
+
+export function setChampionWireframe(root: THREE.Group, enabled: boolean): void {
+  root.traverse((obj) => {
+    if (obj instanceof THREE.Mesh) {
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if ('wireframe' in m && (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshBasicMaterial)) {
+          m.wireframe = enabled;
+        }
+      }
+    }
+  });
 }
 
 export function createEngineerStructureModel(
@@ -996,8 +1102,14 @@ export function createZombieMinionMesh(team: Team): THREE.Group {
   return g;
 }
 
-export function createSandZoneMesh(kind: 'thorn_patch' | 'sand_prison' | 'quicksand' | 'fire_trail', radius: number): THREE.Group {
+export function createSandZoneMesh(
+  kind: 'thorn_patch' | 'sand_prison' | 'quicksand' | 'fire_trail' | 'dream_garden',
+  radius: number
+): THREE.Group {
   const g = new THREE.Group();
+  if (kind === 'dream_garden') {
+    return g;
+  }
   if (kind === 'sand_prison') {
     const wall = new THREE.Mesh(
       new THREE.CylinderGeometry(radius, radius + 0.35, 1.9, 24, 1, true),
@@ -1014,12 +1126,34 @@ export function createSandZoneMesh(kind: 'thorn_patch' | 'sand_prison' | 'quicks
   } else {
     const color = kind === 'fire_trail' ? 0xf97316 : kind === 'quicksand' ? 0xb45309 : 0xeab308;
     const disc = new THREE.Mesh(
-      new THREE.CircleGeometry(radius, 24),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.42, side: THREE.DoubleSide })
+      new THREE.CircleGeometry(radius, 28),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
     );
     disc.rotation.x = -Math.PI / 2;
-    disc.position.y = 0.05;
-    g.add(disc);
+    disc.position.y = 0.055;
+    disc.renderOrder = 15;
+
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(Math.max(0.1, radius - 0.12), radius, 32),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.06;
+    ring.renderOrder = 16;
+
+    g.add(disc, ring);
   }
   return g;
 }
@@ -1163,30 +1297,224 @@ export function createNexusModel(team: Team, textures: ProceduralTextures): THRE
   return group;
 }
 
+let espantalhoBufferPromise: Promise<ArrayBuffer> | null = null;
+const espantalhoProtoByTextures = new WeakMap<ProceduralTextures, Promise<THREE.Group>>();
+
+function loadNormalizedEspantalho(textures: ProceduralTextures): Promise<THREE.Group> {
+  const existing = espantalhoProtoByTextures.get(textures);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    if (!espantalhoBufferPromise) {
+      espantalhoBufferPromise = fetch(espantalhoUrl).then((res) => {
+        if (!res.ok) throw new Error(`Failed to fetch espantalho.glb: ${res.status}`);
+        return res.arrayBuffer();
+      });
+    }
+    const buffer = await espantalhoBufferPromise;
+    const loader = new GLTFLoader();
+    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      loader.parse(buffer.slice(0), '', (parsed) => resolve(parsed), reject);
+    });
+
+    const raw = gltf.scene;
+    raw.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.envMapIntensity = 0.65;
+          }
+        }
+      }
+    });
+
+    raw.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(raw);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+
+    const targetHeight = 2.25;
+    const scale = targetHeight / Math.max(0.01, size.y);
+    raw.scale.setScalar(scale);
+    raw.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+
+    const container = new THREE.Group();
+    container.add(raw);
+    return container;
+  })();
+
+  espantalhoProtoByTextures.set(textures, promise);
+  return promise;
+}
+
+export interface DummyRig {
+  pivotGroup: THREE.Group;
+  materials: THREE.MeshStandardMaterial[];
+  baseEmissives: THREE.Color[];
+  stunGroup: THREE.Group;
+  rootGroup: THREE.Group;
+  rebirthGroup: THREE.Group;
+  critBurstGroup: THREE.Group;
+}
+
 export function createDummyModel(textures: ProceduralTextures): THREE.Group {
   const group = new THREE.Group();
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x855832, roughness: 0.8, metalness: 0.05 });
-  const strawMat = new THREE.MeshStandardMaterial({ color: 0xd9b86c, roughness: 0.9, metalness: 0 });
-
-  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 1.8, 8), woodMat);
-  post.position.y = 0.9;
-  const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.36, 0.95, 10), strawMat);
-  torso.position.y = 1.25;
-  torso.castShadow = true;
-  const cross = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.16, 0.16), woodMat);
-  cross.position.y = 1.45;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), strawMat);
-  head.position.y = 1.98;
-  head.castShadow = true;
 
   const shadow = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.8, 1.8),
+    new THREE.PlaneGeometry(1.9, 1.9),
     new THREE.MeshBasicMaterial({ map: textures.contactShadowMap, transparent: true, depthWrite: false, opacity: 0.45 })
   );
   shadow.rotation.x = -Math.PI / 2;
   shadow.position.y = 0.02;
+  group.add(shadow);
 
-  group.add(shadow, post, torso, cross, head);
+  const pivotGroup = new THREE.Group();
+  group.add(pivotGroup);
+
+  // Stun Halo + Orbiting Stars
+  const stunGroup = new THREE.Group();
+  stunGroup.position.y = 2.48;
+  stunGroup.visible = false;
+  const stunHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(0.42, 0.035, 8, 24),
+    new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.9 })
+  );
+  stunHalo.rotation.x = Math.PI / 2;
+  stunGroup.add(stunHalo);
+  for (let i = 0; i < 3; i++) {
+    const a = (i * Math.PI * 2) / 3;
+    const star = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.11, 0),
+      new THREE.MeshBasicMaterial({ color: 0xfef08a })
+    );
+    star.position.set(Math.cos(a) * 0.45, 0.05, Math.sin(a) * 0.45);
+    stunGroup.add(star);
+  }
+  group.add(stunGroup);
+
+  // Root / Bind Vines & Ground Rune
+  const rootGroup = new THREE.Group();
+  rootGroup.position.y = 0.04;
+  rootGroup.visible = false;
+  const rootRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.55, 0.78, 24),
+    new THREE.MeshBasicMaterial({ color: 0x10b981, side: THREE.DoubleSide, transparent: true, opacity: 0.85, depthWrite: false })
+  );
+  rootRing.rotation.x = -Math.PI / 2;
+  rootGroup.add(rootRing);
+  const vineMat = new THREE.MeshStandardMaterial({
+    color: 0x3f6212,
+    emissive: 0x10b981,
+    emissiveIntensity: 0.45,
+    roughness: 0.65,
+  });
+  for (let i = 0; i < 6; i++) {
+    const a = (i * Math.PI * 2) / 6;
+    const vine = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.95, 6), vineMat);
+    vine.position.set(Math.cos(a) * 0.54, 0.36, Math.sin(a) * 0.54);
+    vine.rotation.z = Math.cos(a) * 0.46;
+    vine.rotation.x = -Math.sin(a) * 0.46;
+    rootGroup.add(vine);
+  }
+  group.add(rootGroup);
+
+  // Rebirth Ascending Glow Column & Ring
+  const rebirthGroup = new THREE.Group();
+  rebirthGroup.position.y = 0.05;
+  rebirthGroup.visible = false;
+  const rebirthCol = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.65, 0.85, 2.5, 20, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0x34d399,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  rebirthCol.position.y = 1.25;
+  const rebirthRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.75, 1.05, 28),
+    new THREE.MeshBasicMaterial({
+      color: 0xfde047,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    })
+  );
+  rebirthRing.rotation.x = -Math.PI / 2;
+  rebirthGroup.add(rebirthCol, rebirthRing);
+  group.add(rebirthGroup);
+
+  // Critical Hit Crossed Impact Star
+  const critBurstGroup = new THREE.Group();
+  critBurstGroup.position.y = 1.25;
+  critBurstGroup.visible = false;
+  const critMat = new THREE.MeshBasicMaterial({
+    color: 0xfbbf24,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const slashA = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.22), critMat);
+  slashA.rotation.z = 0.72;
+  const slashB = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 0.22), critMat);
+  slashB.rotation.z = -0.72;
+  const slashC = new THREE.Mesh(new THREE.RingGeometry(0.45, 0.68, 20), critMat);
+  critBurstGroup.add(slashA, slashB, slashC);
+  group.add(critBurstGroup);
+
+  const rig: DummyRig = {
+    pivotGroup,
+    materials: [],
+    baseEmissives: [],
+    stunGroup,
+    rootGroup,
+    rebirthGroup,
+    critBurstGroup,
+  };
+  group.userData.dummyRig = rig;
+
+  loadNormalizedEspantalho(textures)
+    .then((proto) => {
+      const inst = proto.clone(true);
+      inst.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          if (Array.isArray(obj.material)) {
+            obj.material = obj.material.map((m) => {
+              const cloned = m.clone();
+              if (cloned instanceof THREE.MeshStandardMaterial) {
+                rig.materials.push(cloned);
+                rig.baseEmissives.push(cloned.emissive.clone());
+              }
+              return cloned;
+            });
+          } else if (obj.material) {
+            const cloned = obj.material.clone();
+            obj.material = cloned;
+            if (cloned instanceof THREE.MeshStandardMaterial) {
+              rig.materials.push(cloned);
+              rig.baseEmissives.push(cloned.emissive.clone());
+            }
+          }
+        }
+      });
+      pivotGroup.add(inst);
+    })
+    .catch((err) => {
+      console.error('Erro ao carregar espantalho.glb:', err);
+    });
+
   return group;
 }
 

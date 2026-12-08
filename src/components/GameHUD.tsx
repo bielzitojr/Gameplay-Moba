@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CHAMPIONS, SHOP_ITEMS } from '../game/champions';
 import { AbilitySlot, ChampionId, HUDState, ShopItem } from '../game/types';
+import { DevStudioCallbacks, DevStudioPanel } from './DevStudioPanel';
 import {
   Camera,
   ShoppingBag,
@@ -12,6 +13,8 @@ import {
   Zap,
   Heart,
   RotateCcw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 
 interface GameHUDProps {
@@ -24,8 +27,10 @@ interface GameHUDProps {
   onTriggerRecall: () => void;
   onToggleCameraLock: () => void;
   onToggleQuickCast: () => void;
+  onHoverAbility: (slot: AbilitySlot | 'P' | null) => void;
   onBuyItem: (item: ShopItem) => void;
   onPanMinimap: (x: number, z: number) => void;
+  devActions: DevStudioCallbacks;
   onExitMatch: () => void;
 }
 
@@ -40,12 +45,18 @@ const PORTRAIT_INITIALS: Record<ChampionId, string> = {
   desert_monk: 'MD',
   berserk: 'VK',
   martins: 'MT',
+  ariana: 'AR',
 };
 
 function formatTime(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function formatRange(range: number): string {
+  if (range <= 0) return 'Pessoal';
+  return `${Number.isInteger(range) ? range : range.toFixed(1).replace('.', ',')}m`;
 }
 
 export const GameHUD: React.FC<GameHUDProps> = ({
@@ -58,12 +69,16 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   onTriggerRecall,
   onToggleCameraLock,
   onToggleQuickCast,
+  onHoverAbility,
   onBuyItem,
   onPanMinimap,
+  devActions,
   onExitMatch,
 }) => {
   const [shopOpen, setShopOpen] = useState(false);
   const [tabOpen, setTabOpen] = useState(false);
+  const [passivePanelOpen, setPassivePanelOpen] = useState(false);
+  const [selectedAssimilatedId, setSelectedAssimilatedId] = useState<ChampionId | null>(null);
   const [hoveredTooltip, setHoveredTooltip] = useState<{
     title: string;
     desc: string;
@@ -98,6 +113,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   const handleMinimapPointer = (clientX: number, clientY: number) => {
     if (!minimapRef.current) return;
     const rect = minimapRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
     const worldX = (nx - 0.5) * 92;
@@ -162,6 +178,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* 0B. Ariana Dream Dimension: Distorção de Percepção Visual (no backdrop-filter over WebGL) */}
+      {hud.arianaDreamDistorted && (
+        <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+          <div
+            className="absolute inset-0 animate-pulse"
+            style={{
+              background:
+                'radial-gradient(circle at 50% 50%, rgba(88, 28, 135, 0.08) 28%, rgba(126, 34, 206, 0.34) 64%, rgba(49, 10, 101, 0.72) 100%)',
+            }}
+          />
+          <div
+            className="absolute inset-[-12%] opacity-35 animate-[spin_22s_linear_infinite]"
+            style={{
+              background:
+                'conic-gradient(from 0deg at 50% 50%, rgba(232,121,249,0.22), rgba(56,189,248,0.06), rgba(168,85,247,0.26), rgba(244,114,182,0.12), rgba(232,121,249,0.22))',
+            }}
+          />
+          <div className="absolute inset-0 shadow-[inset_0_0_110px_rgba(192,132,252,0.55)]" />
         </div>
       )}
 
@@ -234,12 +271,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             {(b.airborne ||
               b.stunned ||
               b.suppressed ||
+              b.sleeping ||
+              b.drowsy ||
               b.markedCommand ||
               b.huntMarked ||
               (b.bleedStacks ?? 0) > 0 ||
               b.ccImmune) && (
               <div className="flex flex-wrap items-center justify-center gap-1 mt-0.5 text-[9px] font-mono-num font-bold">
                 {b.suppressed && <span className="bg-[#090e14]/90 text-[#ef4444] px-1 rounded">SUPRIMIDO</span>}
+                {b.sleeping && <span className="bg-[#090e14]/90 text-[#e879f9] px-1 rounded">ADORMECIDO</span>}
+                {b.drowsy && !b.sleeping && (
+                  <span className="bg-[#090e14]/90 text-[#c084fc] px-1 rounded">SONOLENTO</span>
+                )}
                 {b.stunned && !b.suppressed && (
                   <span className="bg-[#090e14]/90 text-[#fde047] px-1 rounded">ATORDOADO</span>
                 )}
@@ -282,6 +325,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         </div>
       )}
 
+      {/* 3B. Top-Left Dev Studio Calibration Panel */}
+      {hud.isTrainingMode && <DevStudioPanel hud={hud} actions={devActions} />}
+
       {/* 4. Top-Right Scoreboard & Utility Bar */}
       <div className="pointer-events-auto absolute top-3 right-3 z-20 flex items-center gap-2 bg-[#0a1017]/92 border border-[#c89b3c]/30 rounded-lg px-3.5 py-2 text-xs">
         <div className="flex items-center gap-3 font-mono-num pr-3 border-r border-white/10">
@@ -311,7 +357,11 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         <button
           type="button"
           onClick={onToggleQuickCast}
-          title="Alternar Conjuração Rápida"
+          title={
+            hud.quickCast
+              ? 'Conjuração Rápida c/ Indicador: segure Q/W/E/R para ver direção e alcance e solte para conjurar'
+              : 'Indicador Normal: pressione Q/W/E/R para mirar e clique com o esquerdo para conjurar'
+          }
           className={`px-2 py-1 rounded text-[11px] font-medium cursor-pointer whitespace-nowrap ${
             hud.quickCast ? 'bg-[#0ac8b9]/20 text-[#2dd4bf]' : 'text-[#94a3b8] hover:text-white'
           }`}
@@ -364,7 +414,9 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             <div className="px-3.5 py-1 rounded bg-[#0a1017]/95 border border-[#38bdf8]/50 text-xs text-[#e2e8f0]">
               {hud.aimingSlot === 'ATTACK_MOVE'
                 ? 'Ataque-Movimento: Clique esquerdo para avançar atacando (Direito cancela)'
-                : `Mirando ${hud.aimingSlot}: Clique esquerdo para conjurar (Direito cancela)`}
+                : hud.quickCast
+                ? `Mirando ${hud.aimingSlot} (${formatRange(p.activeAbilities[hud.aimingSlot].range)}): Solte para conjurar (Direito cancela)`
+                : `Mirando ${hud.aimingSlot} (${formatRange(p.activeAbilities[hud.aimingSlot].range)}): Clique esquerdo para conjurar (Direito cancela)`}
             </div>
           )}
         </div>
@@ -372,12 +424,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* 6. Active Buffs & Champion Mechanic Badges */}
       {(p.buffs.length > 0 ||
+        p.championId === 'raku_turtle' ||
         p.championId === 'taiga' ||
         p.championId === 'zombie_king' ||
         p.championId === 'desert_monk' ||
         p.championId === 'martins' ||
         p.assimilatedPassives.length > 0) && (
         <div className="absolute bottom-36 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-2">
+          {p.championId === 'raku_turtle' && (
+            <div className="px-2.5 py-1 rounded bg-[#0a1017]/95 border border-[#2dd4bf]/40 text-[11px] font-mono-num text-[#2dd4bf]">
+              Shurikens: {p.rakuQCharges}/3
+            </div>
+          )}
           {p.championId === 'taiga' && (
             <div className="px-2.5 py-1 rounded bg-[#0a1017]/95 border border-[#fb7185]/40 text-[11px] font-mono-num text-[#fb7185]">
               {p.taigaTigerForm ? 'Forma: Tigresa' : `Essência ${Math.round(p.taigaEssence)}%`}
@@ -399,9 +457,15 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             </div>
           )}
           {p.assimilatedPassives.length > 0 && (
-            <div className="px-2.5 py-1 rounded bg-[#0a1017]/95 border border-[#c084fc]/40 text-[11px] font-mono-num text-[#e879f9]">
-              Passivas: {p.assimilatedPassives.map((id) => CHAMPIONS[id].name).join(', ')}
-            </div>
+            <button
+              type="button"
+              onClick={() => setPassivePanelOpen(true)}
+              className="pointer-events-auto px-2.5 py-1 rounded bg-[#0a1017]/95 border border-[#c084fc]/40 hover:border-[#e879f9] text-[11px] font-mono-num text-[#e879f9] cursor-pointer"
+              title="Clique para ver detalhes das passivas assimiladas"
+            >
+              Passivas ({p.assimilatedPassives.length}/5):{' '}
+              {p.assimilatedPassives.map((id) => CHAMPIONS[id].passive.name).join(', ')}
+            </button>
           )}
           {p.buffs.map((bf) => (
             <div
@@ -419,7 +483,89 @@ export const GameHUD: React.FC<GameHUDProps> = ({
 
       {/* 7. Bottom-Center LoL Ability & Stats Dock */}
       <div className="pointer-events-auto absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-end gap-2 max-w-[96vw]">
-        {hoveredTooltip && (
+        {passivePanelOpen && (
+          <div className="pointer-events-auto absolute bottom-full mb-3 left-1/2 -translate-x-1/2 w-88 max-w-[92vw] p-3.5 rounded-lg bg-[#0a1017]/98 border border-[#c084fc]/55 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <div className="text-sm font-semibold text-[#f0e6d2]">
+                    Passiva — {champDef.passive.name}
+                  </div>
+                  <span className="text-[10px] font-mono-num text-[#c89b3c]">
+                    Alcance: {formatRange(p.passiveRange)}
+                  </span>
+                </div>
+                <p className="text-xs text-[#cbd5e1] leading-relaxed mt-1">
+                  {champDef.passive.fullDesc}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPassivePanelOpen(false)}
+                className="p-1 rounded text-[#94a3b8] hover:text-white cursor-pointer shrink-0"
+                title="Fechar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {p.championId === 'mimic' && (
+              <div className="mt-3 pt-2.5 border-t border-white/10">
+                <div className="text-[11px] font-semibold text-[#e879f9] mb-1.5">
+                  Passivas Assimiladas ({p.assimilatedPassives.length}/5)
+                </div>
+                {p.assimilatedPassives.length === 0 ? (
+                  <div className="text-[11px] text-[#94a3b8]">
+                    Nenhuma passiva assimilada ainda. Fique 3s perto de outro campeão.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {p.assimilatedPassives.map((cid) => {
+                      const src = CHAMPIONS[cid];
+                      const isExpanded = selectedAssimilatedId === cid;
+                      return (
+                        <div
+                          key={cid}
+                          className="rounded border border-white/10 bg-[#111924] overflow-hidden"
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedAssimilatedId(isExpanded ? null : cid)
+                            }
+                            className="w-full px-2.5 py-1.5 flex items-center justify-between gap-2 text-left text-xs hover:bg-white/5 cursor-pointer"
+                          >
+                            <span className="font-semibold text-[#f0e6d2] truncate">
+                              {src.passive.name}
+                            </span>
+                            <span className="flex items-center gap-1 text-[10px] text-[#94a3b8] shrink-0">
+                              <span>{src.name}</span>
+                              {isExpanded ? (
+                                <ChevronUp className="w-3.5 h-3.5 text-[#c084fc]" />
+                              ) : (
+                                <ChevronDown className="w-3.5 h-3.5 text-[#94a3b8]" />
+                              )}
+                            </span>
+                          </button>
+                          {isExpanded && (
+                            <div className="px-2.5 pb-2 pt-1.5 border-t border-white/10 text-[11px] text-[#cbd5e1] leading-relaxed bg-[#0c131d]">
+                              <div className="text-[10px] font-mono-num text-[#c89b3c] mb-1">
+                                Alcance: {formatRange(src.passive.range)}
+                              </div>
+                              {src.passive.fullDesc}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {!passivePanelOpen && hoveredTooltip && (
           <div className="absolute bottom-full mb-3 left-1/2 -translate-x-1/2 w-80 p-3.5 rounded-lg bg-[#0a1017]/98 border border-[#c89b3c]/40 shadow-2xl pointer-events-none">
             <div className="text-sm font-semibold text-[#f0e6d2]">{hoveredTooltip.title}</div>
             <p className="text-xs text-[#cbd5e1] leading-relaxed mt-1">{hoveredTooltip.desc}</p>
@@ -453,33 +599,61 @@ export const GameHUD: React.FC<GameHUDProps> = ({
         {/* Main Ability Bar + HP/Resource */}
         <div className="bg-[#0a1017]/94 border border-[#c89b3c]/40 rounded-lg px-3.5 py-2.5 flex flex-col gap-2">
           <div className="flex items-end gap-2">
-            {/* Passive Icon */}
-            <div
-              onMouseEnter={() =>
+            {/* Passive Icon (clickable to inspect assimilated passives) */}
+            <button
+              type="button"
+              onClick={() => {
+                setPassivePanelOpen((prev) => !prev);
+                setHoveredTooltip(null);
+              }}
+              onMouseEnter={() => {
+                onHoverAbility('P');
+                if (passivePanelOpen) return;
+                const rangeInfo = `Alcance: ${formatRange(p.passiveRange)}`;
+                const assimilatedNames =
+                  p.championId === 'mimic' && p.assimilatedPassives.length > 0
+                    ? `${rangeInfo} · Assimiladas (${p.assimilatedPassives.length}/5): ${p.assimilatedPassives
+                        .map((id) => CHAMPIONS[id].passive.name)
+                        .join(', ')} · Clique em P para detalhes`
+                    : p.championId === 'mimic'
+                    ? `${rangeInfo} · Clique em P para ver passivas assimiladas (0/5)`
+                    : rangeInfo;
                 setHoveredTooltip({
                   title: `Passiva — ${champDef.passive.name}`,
                   desc: champDef.passive.fullDesc,
-                })
-              }
-              onMouseLeave={() => setHoveredTooltip(null)}
-              className="relative w-10 h-10 rounded border border-white/20 bg-[#111924] flex flex-col items-center justify-center shrink-0 cursor-help"
+                  extra: assimilatedNames,
+                });
+              }}
+              onMouseLeave={() => {
+                onHoverAbility(null);
+                setHoveredTooltip(null);
+              }}
+              className={`relative w-10 h-10 rounded border flex flex-col items-center justify-center shrink-0 cursor-pointer ${
+                passivePanelOpen
+                  ? 'border-[#c084fc] bg-[#1e1430]'
+                  : 'border-white/20 bg-[#111924] hover:border-[#c89b3c]/70'
+              }`}
             >
               <span className="text-[10px] font-mono-num font-bold" style={{ color: champDef.passive.color }}>
                 P
               </span>
+              {p.championId === 'mimic' && p.assimilatedPassives.length > 0 && (
+                <span className="absolute -top-1 -right-1 px-1 min-w-[14px] h-3.5 rounded-full bg-[#9333ea] text-[9px] font-mono-num font-bold text-white flex items-center justify-center">
+                  {p.assimilatedPassives.length}
+                </span>
+              )}
               {p.passiveCooldown > 0 && (
                 <div className="absolute inset-0 bg-black/75 flex items-center justify-center text-[10px] font-mono-num text-white">
                   {Math.ceil(p.passiveCooldown)}
                 </div>
               )}
-            </div>
+            </button>
 
             {/* Q, W, E, R */}
             {slots.map((slot) => {
               const ab = p.activeAbilities[slot];
               const rank = p.abilityRanks[slot];
               const cd = p.cooldowns[slot];
-              const maxCd = Math.max(0.1, ab.maxCooldown);
               const cost = ab.cost;
               const canLevel =
                 p.skillPoints > 0 &&
@@ -488,6 +662,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               const wDisabled =
                 slot === 'W' && p.championId === 'raku_turtle' && !p.hasStuckShuriken;
               const recastReady = !!ab.recastLabel;
+              const rangeText = formatRange(ab.range);
 
               return (
                 <div key={slot} className="relative flex flex-col items-center">
@@ -504,16 +679,20 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                   <button
                     type="button"
                     onClick={() => onTriggerAbility(slot)}
-                    onMouseEnter={() =>
+                    onMouseEnter={() => {
+                      onHoverAbility(slot);
                       setHoveredTooltip({
                         title: `${slot} — ${ab.name} (Nível ${rank})`,
                         desc: ab.desc,
                         extra: ab.isPassiveOnly
-                          ? 'Passiva Permanente'
-                          : `Recarga: ${maxCd.toFixed(1)}s · Custo: ${cost} ${champDef.resourceName}`,
-                      })
-                    }
-                    onMouseLeave={() => setHoveredTooltip(null)}
+                          ? `Passiva Permanente · Alcance: ${rangeText}${ab.aoeRadius ? ` · Olfato: ${formatRange(ab.aoeRadius)}` : ''}`
+                          : `Recarga: ${ab.maxCooldown.toFixed(1)}s · Custo: ${cost} ${champDef.resourceName} · Alcance: ${rangeText}`,
+                      });
+                    }}
+                    onMouseLeave={() => {
+                      onHoverAbility(null);
+                      setHoveredTooltip(null);
+                    }}
                     className={`relative w-12 h-12 rounded border transition-transform active:scale-95 flex flex-col items-center justify-center overflow-hidden cursor-pointer ${
                       rank === 0 || wDisabled
                         ? 'border-white/10 bg-[#0d131c] opacity-55'
@@ -528,6 +707,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     <span className="text-[9px] text-[#94a3b8] truncate max-w-[42px]">
                       {ab.isPassiveOnly ? 'PASS' : cost > 0 ? cost : ''}
                     </span>
+
+                    {ab.charges !== undefined && ab.maxCharges !== undefined && (
+                      <span className="absolute top-0.5 right-1 text-[9px] font-mono-num font-bold text-[#2dd4bf]">
+                        {ab.charges}
+                      </span>
+                    )}
 
                     {cd > 0 && !recastReady && (
                       <div className="absolute inset-0 bg-black/78 flex items-center justify-center font-mono-num text-xs font-bold text-[#f0e6d2]">
@@ -707,6 +892,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({
           <line x1="0" y1="0" x2="100" y2="100" stroke="#184359" strokeWidth="11" opacity={hud.moleBlindMode ? 0.35 : 1} />
           <line x1="12" y1="88" x2="88" y2="12" stroke="#334155" strokeWidth="10" opacity={hud.moleBlindMode ? 0.4 : 1} />
           {hud.minimapEntities.map((e) => {
+            if (!Number.isFinite(e.x) || !Number.isFinite(e.z)) return null;
             const mx = ((e.x / 92) + 0.5) * 100;
             const mz = ((e.z / 92) + 0.5) * 100;
             const fill =
@@ -728,16 +914,18 @@ export const GameHUD: React.FC<GameHUDProps> = ({
               />
             );
           })}
-          <rect
-            x={((hud.cameraTarget.x / 92) + 0.5) * 100 - 14}
-            y={((hud.cameraTarget.z / 92) + 0.5) * 100 - 11}
-            width="28"
-            height="22"
-            fill="none"
-            stroke="#f0e6d2"
-            strokeWidth="1"
-            opacity="0.75"
-          />
+          {Number.isFinite(hud.cameraTarget.x) && Number.isFinite(hud.cameraTarget.z) && (
+            <rect
+              x={((hud.cameraTarget.x / 92) + 0.5) * 100 - 14}
+              y={((hud.cameraTarget.z / 92) + 0.5) * 100 - 11}
+              width="28"
+              height="22"
+              fill="none"
+              stroke="#f0e6d2"
+              strokeWidth="1"
+              opacity="0.75"
+            />
+          )}
         </svg>
       </div>
 
@@ -809,13 +997,21 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                 </div>
               </div>
               <div className="p-3 rounded-lg bg-[#241317] border border-[#ef4444]/30 flex items-center justify-between">
-                <div>
-                  <span className="font-semibold text-[#ef4444]">Equipe Vermelha (IA)</span>
-                  <span className="text-[#94a3b8] ml-2">{hud.enemy.name} · Nv.{hud.enemy.level}</span>
-                </div>
-                <div className="font-mono-num text-[#f0e6d2]">
-                  {hud.enemy.kills} / {hud.enemy.deaths} · {hud.enemy.cs} CS · {hud.enemy.items.length} Itens
-                </div>
+                {hud.enemy ? (
+                  <>
+                    <div>
+                      <span className="font-semibold text-[#ef4444]">Equipe Vermelha (IA)</span>
+                      <span className="text-[#94a3b8] ml-2">{hud.enemy.name} · Nv.{hud.enemy.level}</span>
+                    </div>
+                    <div className="font-mono-num text-[#f0e6d2]">
+                      {hud.enemy.kills} / {hud.enemy.deaths} · {hud.enemy.cs} CS · {hud.enemy.items.length} Itens
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-[#94a3b8]">
+                    Modo Treino: Nenhum oponente em combate ativo (todos os campeões parados fora da lane).
+                  </div>
+                )}
               </div>
             </div>
           </div>

@@ -66,8 +66,40 @@ export default function App() {
           onTriggerRecall={() => engineRef.current?.triggerRecallFromUI()}
           onToggleCameraLock={() => engineRef.current?.toggleCameraLock()}
           onToggleQuickCast={() => engineRef.current?.toggleQuickCast()}
+          onHoverAbility={(slot) => engineRef.current?.setHoveredAbilitySlot(slot)}
           onBuyItem={(item) => engineRef.current?.buyShopItem(item)}
           onPanMinimap={(x, z) => engineRef.current?.panCameraTo(x, z)}
+          devActions={{
+            setPlayerChampion: (id) => engineRef.current?.setTrainingPlayerChampion(id),
+            setCombatChampion: (id) => engineRef.current?.setTrainingCombatChampion(id),
+            setEnemyLevel: (lv) => engineRef.current?.setTrainingEnemyLevel(lv),
+            toggleZeroCooldowns: () => engineRef.current?.toggleTrainingZeroCooldowns(),
+            toggleMinions: () => engineRef.current?.toggleTrainingMinions(),
+            quickAction: (act) => engineRef.current?.trainingQuickAction(act),
+            setPaused: (paused) => engineRef.current?.setDevPaused(paused),
+            setTimeScale: (scale) => engineRef.current?.setDevTimeScale(scale),
+            stepFrame: () => engineRef.current?.stepDevFrame(),
+            setGodMode: (enabled) => engineRef.current?.setDevGodMode(enabled),
+            setPlayerLevel: (lv) => engineRef.current?.setDevPlayerLevel(lv),
+            setProjectileSpeedMult: (m) => engineRef.current?.setDevProjectileSpeedMult(m),
+            setProjectileKindSpeed: (k, s) => engineRef.current?.setDevProjectileKindSpeed(k, s),
+            setModelViewer: (patch) => engineRef.current?.setDevModelViewer(patch),
+            setAnimPreview: (patch) => engineRef.current?.setDevAnimPreview(patch),
+            setAbilityOverride: (cid, slot, patch) =>
+              engineRef.current?.setDevAbilityOverride(cid, slot, patch),
+            resetAbilityOverrides: (cid) => engineRef.current?.resetDevAbilityOverrides(cid),
+            selectAttachment: (key) => engineRef.current?.selectDevAttachment(key),
+            setAttachmentTransform: (key, patch) =>
+              engineRef.current?.setDevAttachmentTransform(key, patch),
+            resetAttachment: (key) => engineRef.current?.resetDevAttachment(key),
+            setSocketProbe: (enabled) => engineRef.current?.setDevSocketProbe(enabled),
+            exportCalibrationJson: () => engineRef.current?.exportDevCalibrationJson() ?? '{}',
+            triggerVfx: (key) => engineRef.current?.triggerDevVfx(key),
+            applyStatusToTarget: (kind) => engineRef.current?.applyDevStatusToTarget(kind),
+            spawnDummy: () => engineRef.current?.spawnDevDummy(),
+            clearExtraDummies: () => engineRef.current?.clearExtraDevDummies(),
+            resetTelemetry: () => engineRef.current?.resetDevTelemetry(),
+          }}
           onExitMatch={() => setMatchConfig(null)}
         />
       )}

@@ -6,9 +6,12 @@ import {
   ChampionId,
   ChampionUnit,
   CombatEntity,
+  DevAbilityTune,
+  DreamDimensionZone,
   EngineerAutomaton,
   EngineerRobot,
   EngineerStructure,
+  ProjectileKind,
   SandZone,
   ScentMarker,
   SonarBlip,
@@ -19,6 +22,9 @@ import {
 } from './types';
 import { CHAMPIONS, TAIGA_TIGER_ABILITIES, ZOMBIE_KING_W_BY_WEAPON } from './champions';
 import {
+  ArianaRig,
+  BaseBipedRig,
+  BonePoseBinding,
   createAutomatonModel,
   createEngineerRobotModel,
   createEngineerStructureModel,
@@ -29,6 +35,7 @@ import {
   GolemRig,
   MartinsRig,
   RakuRig,
+  setBonePose,
   TaigaRig,
   ZombieKingRig,
 } from './models';
@@ -43,15 +50,16 @@ export interface EngineKitContext {
   matchTime: number;
   pointerWorld: { x: number; z: number };
   player: ChampionUnit;
-  enemyChamp: ChampionUnit;
+  enemyChampions: ChampionUnit[];
   turrets: TurretUnit[];
   engStructures: EngineerStructure[];
   engRobots: EngineerRobot[];
   engAutomatons: EngineerAutomaton[];
   sandZones: SandZone[];
+  dreamDimensions: DreamDimensionZone[];
   projectiles: Array<{
     id: string;
-    kind: 'auto' | 'turret' | 'raku_q' | 'raku_r' | 'zombie_trident';
+    kind: 'auto' | 'turret' | 'raku_q' | 'raku_r' | 'zombie_trident' | 'ariana_e';
     ownerId: string;
     team: Team;
     x: number;
@@ -59,6 +67,8 @@ export interface EngineKitContext {
     z: number;
     dirX: number;
     dirZ: number;
+    targetDirX?: number;
+    targetDirZ?: number;
     speed: number;
     distanceTraveled: number;
     maxDistance: number;
@@ -67,9 +77,17 @@ export interface EngineKitContext {
     targetId?: string;
     isRiderAttached?: boolean;
     boosted?: boolean;
+    empowered?: boolean;
+    recastsRemaining?: number;
+    recastCount?: number;
+    engVfxTheme?: 'eng_bolt' | 'eng_artillery' | 'eng_support' | 'eng_automaton';
+    zombieEnchant?: ArcaneEnchant;
+    sourceSlot?: AbilitySlot;
     hitIds: Set<string>;
     mesh: THREE.Object3D;
   }>;
+  devAbilityOverrides?: Partial<Record<ChampionId, Partial<Record<AbilitySlot, Partial<DevAbilityTune>>>>>;
+  getProjectileSpeed?: (kind: ProjectileKind, baseSpeed: number) => number;
   sonarBlips: SonarBlip[];
   scentMarkers: ScentMarker[];
   uid: (prefix: string) => string;
@@ -80,7 +98,9 @@ export interface EngineKitContext {
     rawAmount: number,
     attacker: CombatEntity | null,
     attackerPos: { x: number; z: number } | null,
-    isAbility?: boolean
+    isAbility?: boolean,
+    isCrit?: boolean,
+    isMagic?: boolean
   ) => void;
   applyBleed: (target: CombatEntity, source: ChampionUnit, basePerTick: number, kind?: 'bleed' | 'burn') => void;
   launchAirborne: (
@@ -99,10 +119,203 @@ export interface EngineKitContext {
   clampToWalkable: (x: number, z: number, radius: number) => { x: number; z: number };
   moveEntityToward: (e: CombatEntity, tx: number, tz: number, dt: number) => boolean;
   updateCommonEntityState: (e: CombatEntity, dt: number) => void;
-  getActiveShurikenFor: (ownerId: string) => StuckShuriken | null;
+  getActiveShurikenFor: (ownerId: string, targetX?: number, targetZ?: number) => StuckShuriken | null;
+  removeStuckShuriken: (shurikenId: string) => void;
   clearStuckShurikensFor: (ownerId: string) => void;
   recastRakuR: (c: ChampionUnit) => void;
   worldToScreen: (x: number, y: number, z: number) => { x: number; y: number; visible: boolean };
+  onZacQThrow: (x: number, z: number, dirX: number, dirZ: number) => void;
+  onZacWTeleport: (fromX: number, fromZ: number, toX: number, toZ: number, attachedToEnemy: boolean) => void;
+  onZacRLaunch: (x: number, z: number, dirX: number, dirZ: number) => void;
+  onZacBackDeflect: (x: number, z: number, facing: number) => void;
+  onZacBasicSlash: (x: number, z: number, targetX: number, targetZ: number) => void;
+  onGolemQActivate: (x: number, z: number, facing: number) => void;
+  onGolemWStart: (x: number, z: number, dirX: number, dirZ: number) => void;
+  onGolemEActivate: (x: number, z: number) => void;
+  onGolemRLaunch: (golemX: number, golemZ: number, targetX: number, targetZ: number) => void;
+  onEngQDeploy: (casterX: number, casterZ: number, posX: number, posZ: number) => void;
+  onEngWDeploy: (casterX: number, casterZ: number, posX: number, posZ: number) => void;
+  onEngEUpgrade: (casterX: number, casterZ: number, structX: number, structZ: number, isFactory: boolean) => void;
+  onEngRHijack: (casterX: number, casterZ: number, targetX: number, targetZ: number) => void;
+  onEngRSelectFirst: (casterX: number, casterZ: number, structX: number, structZ: number) => void;
+  onEngRFusion: (s1X: number, s1Z: number, s2X: number, s2Z: number, outX: number, outZ: number) => void;
+  onEngSupportHeal: (rx: number, rz: number, healedTargets: Array<{ x: number; z: number }>) => void;
+  onEngSyncStructureAura: (
+    id: string,
+    x: number,
+    z: number,
+    structureType: 'factory' | 'turret_nest',
+    upgraded: boolean,
+    hijacked: boolean,
+    dt: number
+  ) => void;
+  onEngSyncAutomatonAura: (
+    id: string,
+    x: number,
+    z: number,
+    hasFactoryTrait: boolean,
+    hasTurretTrait: boolean,
+    dt: number
+  ) => void;
+  onMoleSonarPulse: (
+    x: number,
+    z: number,
+    ecoRange: number,
+    scentTargets: Array<{ x: number; z: number; isAlly: boolean }>
+  ) => void;
+  onMoleQDash: (
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    hitPos: { x: number; z: number } | null,
+    hitChamp: boolean
+  ) => void;
+  onMoleESmash: (x: number, z: number, step: number, radius: number) => void;
+  onMoleRBurrowStart: (x: number, z: number) => void;
+  onMoleSyncBurrow: (
+    champId: string,
+    active: boolean,
+    x: number,
+    z: number,
+    facing: number,
+    hasGrabbed: boolean,
+    dt: number
+  ) => void;
+  onMoleRCapture: (x: number, z: number) => void;
+  onMoleREmerge: (x: number, z: number, targetX: number, targetZ: number, hadTarget: boolean) => void;
+  onTaigaTransform: (x: number, z: number) => void;
+  onTaigaHumanQ: (x: number, z: number, facing: number, isSecond: boolean) => void;
+  onTaigaSyncWShield: (
+    champId: string,
+    active: boolean,
+    x: number,
+    z: number,
+    storedEnergy: number,
+    dt: number
+  ) => void;
+  onTaigaHumanWDetonate: (x: number, z: number, radius: number, storedEnergy: number) => void;
+  onTaigaSyncEDash: (
+    champId: string,
+    active: boolean,
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    dt: number
+  ) => void;
+  onTaigaSyncFireTrail: (id: string, x: number, z: number, radius: number, dt: number) => void;
+  onTaigaHumanR: (x: number, z: number, dirX: number, dirZ: number) => void;
+  onTaigaTigerQ: (x: number, z: number, facing: number) => void;
+  onTaigaTigerW: (x: number, z: number) => void;
+  onTaigaTigerE: (fromX: number, fromZ: number, toX: number, toZ: number, hitMarked: boolean) => void;
+  onTaigaSyncTigerR: (
+    champId: string,
+    active: boolean,
+    x: number,
+    z: number,
+    targetX: number,
+    targetZ: number
+  ) => void;
+  onTaigaTigerRSlash: (x: number, z: number, hitIndex: number) => void;
+  onTaigaTigerRBite: (
+    targetX: number,
+    targetZ: number,
+    casterX: number,
+    casterZ: number,
+    executed: boolean
+  ) => void;
+  onTaigaHuntMarkConsume: (targetX: number, targetZ: number, taigaX: number, taigaZ: number) => void;
+  onZombieQEnchant: (x: number, z: number, enchant: ArcaneEnchant) => void;
+  onZombieSyncEnchantAura: (
+    champId: string,
+    active: boolean,
+    x: number,
+    y: number,
+    z: number,
+    enchant: ArcaneEnchant,
+    dt: number
+  ) => void;
+  onZombieEnchantProc: (
+    casterX: number,
+    casterZ: number,
+    targetX: number,
+    targetZ: number,
+    enchant: ArcaneEnchant
+  ) => void;
+  onZombieWeaponSwap: (x: number, z: number, weapon: ZombieWeapon, enchant: ArcaneEnchant) => void;
+  onZombieWSwordCleave: (
+    casterX: number,
+    casterZ: number,
+    dirX: number,
+    dirZ: number,
+    enchant: ArcaneEnchant
+  ) => void;
+  onZombieWTridentCreate: (enchant: ArcaneEnchant) => THREE.Group;
+  onZombieWTridentCast: (
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    enchant: ArcaneEnchant
+  ) => void;
+  onZombieSyncWLanceDash: (
+    champId: string,
+    active: boolean,
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    enchant: ArcaneEnchant
+  ) => void;
+  onZombieWLanceImpact: (
+    x: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    enchant: ArcaneEnchant
+  ) => void;
+  onZombiePassiveMount: (x: number, z: number) => void;
+  onZombieSyncPassiveMount: (
+    champId: string,
+    active: boolean,
+    x: number,
+    y: number,
+    z: number,
+    isMoving: boolean,
+    dt: number
+  ) => void;
+  onZombieRLegionSummon: (x: number, z: number) => void;
+  onZombieSyncRLegion: (
+    champId: string,
+    active: boolean,
+    x: number,
+    y: number,
+    z: number,
+    hordePositions: Array<{ x: number; z: number }>,
+    dt: number
+  ) => void;
+  onArianaQCast: (x: number, z: number, radius: number, empowered: boolean) => void;
+  onArianaSyncQGarden: (id: string, x: number, z: number, radius: number, empowered: boolean, dt: number) => void;
+  onArianaWEchoWave: (
+    ox: number,
+    oz: number,
+    targets: Array<{ x: number; z: number }>,
+    kind: 'drowsy' | 'slow' | 'none',
+    grantedShield: boolean
+  ) => void;
+  onArianaECreate: () => THREE.Group;
+  onArianaERecast: (x: number, y: number, z: number, empowered: boolean) => void;
+  onArianaSleepTrigger: (x: number, z: number) => void;
+  onArianaRCast: (x: number, z: number, radius: number) => void;
+  onArianaSyncDreamDimension: (
+    id: string,
+    x: number,
+    z: number,
+    radius: number,
+    remaining: number,
+    dt: number
+  ) => void;
 }
 
 export function hasPassive(c: ChampionUnit, passiveId: ChampionId): boolean {
@@ -110,7 +323,7 @@ export function hasPassive(c: ChampionUnit, passiveId: ChampionId): boolean {
 }
 
 export function isChampionHardCC(c: CombatEntity): boolean {
-  return c.airborneTimer > 0 || c.stunTimer > 0 || c.suppressTimer > 0 || !!c.grabbedById;
+  return c.airborneTimer > 0 || c.stunTimer > 0 || c.suppressTimer > 0 || c.sleepTimer > 0 || !!c.grabbedById;
 }
 
 export function getEffectiveSlotSource(
@@ -122,6 +335,34 @@ export function getEffectiveSlotSource(
     return { sourceChampId: copied.sourceChampId, sourceSlot: copied.slot };
   }
   return { sourceChampId: c.championId, sourceSlot: slot };
+}
+
+function getDevAbilityTune(
+  ctx: EngineKitContext | undefined,
+  champId: ChampionId,
+  slot: AbilitySlot
+): Partial<DevAbilityTune> | undefined {
+  return ctx?.devAbilityOverrides?.[champId]?.[slot];
+}
+
+function getEffectiveRange(
+  ctx: EngineKitContext | undefined,
+  champId: ChampionId,
+  slot: AbilitySlot,
+  fallback: number
+): number {
+  const ov = getDevAbilityTune(ctx, champId, slot)?.range;
+  return ov !== undefined ? ov : fallback;
+}
+
+function getEffectiveAoe(
+  ctx: EngineKitContext | undefined,
+  champId: ChampionId,
+  slot: AbilitySlot,
+  fallback: number
+): number {
+  const ov = getDevAbilityTune(ctx, champId, slot)?.aoeRadius;
+  return ov !== undefined ? ov : fallback;
 }
 
 export function resolveActiveAbilitiesHUD(
@@ -159,6 +400,10 @@ export function resolveActiveAbilitiesHUD(
       desc = wDef.desc;
     }
 
+    const tune = getDevAbilityTune(ctx, sourceChampId, sourceSlot);
+    if (tune?.cost !== undefined) cost = Math.max(0, tune.cost);
+    if (tune?.cooldown !== undefined) maxCd = Math.max(0.1, tune.cooldown) * cdScale;
+
     // Recast badges
     if (sourceChampId === 'raku_turtle' && sourceSlot === 'R' && c.rakuRidingR) recastLabel = 'R2';
     if (sourceChampId === 'mole' && sourceSlot === 'E' && c.moleEWindowTimer > 0) recastLabel = `E${c.moleEStep + 1}`;
@@ -168,6 +413,19 @@ export function resolveActiveAbilitiesHUD(
     if (sourceChampId === 'martins' && sourceSlot === 'Q' && c.martinsQWindowTimer > 0) recastLabel = `Q${c.martinsQStep + 1}`;
     if (sourceChampId === 'martins' && sourceSlot === 'W' && c.martinsWCounterWindow > 0) recastLabel = 'W2';
     if (sourceChampId === 'engineer' && sourceSlot === 'R' && c.engFusionFirstId) recastLabel = 'FUNDIR';
+    if (sourceChampId === 'ariana' && sourceSlot === 'E' && c.arianaButterflyId) {
+      const bf = ctx.projectiles.find((p) => p.id === c.arianaButterflyId);
+      if (bf && (bf.recastsRemaining ?? 0) > 0) recastLabel = `E (${bf.recastsRemaining})`;
+    }
+
+    let charges: number | undefined;
+    let maxCharges: number | undefined;
+    if (sourceChampId === 'raku_turtle' && sourceSlot === 'Q') {
+      charges = c.rakuQCharges;
+      maxCharges = 3;
+    }
+
+    const aimMeta = getAimMetaForSlot(c, slot, ctx);
 
     out[slot] = {
       slot,
@@ -176,27 +434,229 @@ export function resolveActiveAbilitiesHUD(
       color,
       cost,
       maxCooldown: maxCd,
+      range: aimMeta.range,
+      aoeRadius: aimMeta.aoeRadius,
       isPassiveOnly,
       recastLabel,
+      charges,
+      maxCharges,
     };
   }
   return out;
 }
 
+export function getPassiveRange(c: ChampionUnit): number {
+  if (c.championId === 'mole') {
+    return 11.5 + c.abilityRanks.W * 2.2;
+  }
+  return CHAMPIONS[c.championId].passive.range;
+}
+
+export function getAbilityAoeRadius(
+  sourceChampId: ChampionId,
+  sourceSlot: AbilitySlot,
+  c: ChampionUnit,
+  ctx?: EngineKitContext
+): number | undefined {
+  let base: number | undefined;
+  if (sourceChampId === 'iron_golem' && sourceSlot === 'R') base = 3.2;
+  else if (sourceChampId === 'engineer' && (sourceSlot === 'Q' || sourceSlot === 'W')) base = 2.0;
+  else if (sourceChampId === 'taiga' && !c.taigaTigerForm && sourceSlot === 'Q') base = 3.4;
+  else if (sourceChampId === 'desert_monk') {
+    if (sourceSlot === 'Q') base = 2.4;
+    else if (sourceSlot === 'E') base = 4.4;
+    else if (sourceSlot === 'R') base = 4.6;
+  } else if (sourceChampId === 'berserk' && sourceSlot === 'Q') base = 3.6;
+  else if (sourceChampId === 'berserk' && sourceSlot === 'W' && c.berserkGrabbedTargetId) base = 2.2;
+  else if (sourceChampId === 'martins' && sourceSlot === 'R') base = c.martinsREmpowered ? 4.2 : 3.4;
+  else if (sourceChampId === 'ariana' && sourceSlot === 'Q') base = 3.4;
+  else if (sourceChampId === 'ariana' && sourceSlot === 'W') base = 4.8;
+  else if (sourceChampId === 'ariana' && sourceSlot === 'R') base = 13.5;
+
+  const ov = getDevAbilityTune(ctx, sourceChampId, sourceSlot)?.aoeRadius;
+  if (ov !== undefined) return ov;
+  return base;
+}
+
 export function getAimMetaForSlot(
   c: ChampionUnit,
-  slot: AbilitySlot
-): { range: number; castType: 'self' | 'direction' | 'target' | 'recast' | 'passive' } {
+  slot: AbilitySlot,
+  ctx?: EngineKitContext
+): {
+  range: number;
+  castType: 'self' | 'direction' | 'target' | 'recast' | 'passive';
+  aoeRadius?: number;
+  color: string;
+} {
   const { sourceChampId, sourceSlot } = getEffectiveSlotSource(c, slot);
+  const aoeRadius = getAbilityAoeRadius(sourceChampId, sourceSlot, c, ctx);
+
   if (sourceChampId === 'taiga' && c.taigaTigerForm) {
     const t = TAIGA_TIGER_ABILITIES[sourceSlot];
-    return { range: t.range, castType: t.castType };
+    return {
+      range: getEffectiveRange(ctx, sourceChampId, sourceSlot, t.range),
+      castType: t.castType,
+      aoeRadius,
+      color: t.color,
+    };
   }
   if (sourceChampId === 'zombie_king' && sourceSlot === 'W') {
-    return { range: ZOMBIE_KING_W_BY_WEAPON[c.zombieWeapon].range, castType: 'direction' };
+    const w = ZOMBIE_KING_W_BY_WEAPON[c.zombieWeapon];
+    return {
+      range: getEffectiveRange(ctx, sourceChampId, sourceSlot, w.range),
+      castType: 'direction',
+      aoeRadius,
+      color: CHAMPIONS.zombie_king.abilities.W.color,
+    };
+  }
+  if (sourceChampId === 'berserk' && sourceSlot === 'W' && c.berserkGrabbedTargetId) {
+    return {
+      range: getEffectiveRange(ctx, sourceChampId, sourceSlot, 8.5),
+      castType: 'direction',
+      aoeRadius,
+      color: CHAMPIONS.berserk.abilities.W.color,
+    };
+  }
+  if (sourceChampId === 'mole' && sourceSlot === 'W') {
+    return {
+      range: getEffectiveRange(ctx, sourceChampId, sourceSlot, 11.5 + c.abilityRanks.W * 2.2),
+      castType: 'passive',
+      aoeRadius: getEffectiveAoe(ctx, sourceChampId, sourceSlot, 7.5 + c.abilityRanks.W * 1.6),
+      color: CHAMPIONS.mole.abilities.W.color,
+    };
   }
   const def = CHAMPIONS[sourceChampId].abilities[sourceSlot];
-  return { range: def.range, castType: def.castType };
+  return {
+    range: getEffectiveRange(ctx, sourceChampId, sourceSlot, def.range),
+    castType: def.castType,
+    aoeRadius,
+    color: def.color,
+  };
+}
+
+export type ChampionAnimAction =
+  | 'none'
+  | 'attack_melee_1'
+  | 'attack_melee_2'
+  | 'attack_ranged'
+  | 'slash_heavy'
+  | 'overhead_slam'
+  | 'throw_cast'
+  | 'thrust_lunge'
+  | 'spell_summon'
+  | 'guard_brace'
+  | 'kick_combo'
+  | 'golem_q_flex'
+  | 'golem_e_stomp'
+  | 'golem_hit_react';
+
+interface ChampionAnimState {
+  action: ChampionAnimAction;
+  timer: number;
+  duration: number;
+  comboIndex: number;
+}
+
+function getChampionAnimState(c: ChampionUnit): ChampionAnimState {
+  let st = c.mesh.userData.animState as ChampionAnimState | undefined;
+  if (!st) {
+    st = { action: 'none', timer: 0, duration: 0.36, comboIndex: 0 };
+    c.mesh.userData.animState = st;
+  }
+  return st;
+}
+
+export function triggerChampionAnim(c: ChampionUnit, action: ChampionAnimAction, duration = 0.38): void {
+  const st = getChampionAnimState(c);
+  st.action = action;
+  st.timer = duration;
+  st.duration = Math.max(0.08, duration);
+  if (action === 'attack_melee_1' || action === 'attack_melee_2') {
+    st.comboIndex = (st.comboIndex + 1) % 2;
+  }
+}
+
+export function triggerBasicAttackAnim(c: ChampionUnit): void {
+  if (c.attackRange > 3.6) {
+    triggerChampionAnim(c, 'attack_ranged', 0.32);
+    return;
+  }
+  if (c.championId === 'zombie_king' && c.zombieWeapon === 'lance') {
+    triggerChampionAnim(c, 'thrust_lunge', 0.34);
+    return;
+  }
+  const st = getChampionAnimState(c);
+  triggerChampionAnim(c, st.comboIndex % 2 === 0 ? 'attack_melee_1' : 'attack_melee_2', 0.36);
+}
+
+/**
+ * Returns true if the Iron Golem is currently performing any Priority-1 action
+ * (moving, running, jumping/airborne, casting skills, attacking, recalling, or thrown).
+ */
+export function isGolemPerformingAction(c: ChampionUnit, isMoving = false): boolean {
+  if (!c.alive) return true;
+  const st = getChampionAnimState(c);
+  const hasActiveCombatAnim =
+    st.timer > 0 && st.action !== 'none' && st.action !== 'golem_hit_react';
+  return (
+    isMoving ||
+    c.moveTarget !== null ||
+    c.attackTargetId !== null ||
+    c.attackMoveTarget !== null ||
+    c.airborneTimer > 0 ||
+    c.thrownTimer > 0 ||
+    c.golemWTimer > 0 ||
+    c.golemRAnimTimer > 0 ||
+    c.golemQAnimTimer > 0 ||
+    c.golemEAnimTimer > 0 ||
+    c.attackWindup > 0 ||
+    c.recallTimer > 0 ||
+    hasActiveCombatAnim
+  );
+}
+
+/**
+ * Immediately cancels any active Iron Golem hit-reaction animation so it never
+ * blocks, delays, queues, or resumes after a player command.
+ */
+export function cancelGolemHitReaction(c: ChampionUnit): void {
+  if (c.championId !== 'iron_golem') return;
+  if (c.golemHitTimer > 0) {
+    c.golemHitTimer = 0;
+  }
+}
+
+/**
+ * Triggers the Iron Golem metallic hit reaction ONLY if no Priority-1 action is active.
+ * Consecutive hits while idle cleanly restart the reaction without stacking or locking input.
+ */
+export function triggerGolemHitReaction(
+  c: ChampionUnit,
+  attackerPos: { x: number; z: number } | null
+): void {
+  if (c.championId !== 'iron_golem' || !c.alive) return;
+  if (isGolemPerformingAction(c)) return;
+
+  let dirX = 0;
+  let dirZ = 1;
+  if (attackerPos) {
+    const wx = attackerPos.x - c.x;
+    const wz = attackerPos.z - c.z;
+    const len = Math.hypot(wx, wz);
+    if (len > 0.01) {
+      const nx = wx / len;
+      const nz = wz / len;
+      const sinF = Math.sin(c.facing);
+      const cosF = Math.cos(c.facing);
+      dirZ = nx * sinF + nz * cosF;
+      dirX = nx * cosF - nz * sinF;
+    }
+  }
+
+  c.golemHitDuration = 0.28;
+  c.golemHitTimer = 0.28;
+  c.golemHitDirX = dirX;
+  c.golemHitDirZ = dirZ;
 }
 
 export function executeChampionAbility(
@@ -238,6 +698,12 @@ export function executeChampionAbility(
   if (sourceChampId === 'martins' && sourceSlot === 'W' && c.martinsWCounterWindow > 0) {
     return castMartinsWCounter(ctx, c, slot, rank, targetX, targetZ);
   }
+  if (sourceChampId === 'ariana' && sourceSlot === 'E' && c.arianaButterflyId) {
+    const bf = ctx.projectiles.find((p) => p.id === c.arianaButterflyId);
+    if (bf && (bf.recastsRemaining ?? 0) > 0) {
+      return recastArianaE(ctx, c, slot, bf, targetX, targetZ);
+    }
+  }
 
   // Standard CD & Cost checks
   if (c.cooldowns[slot] > 0) return false;
@@ -261,6 +727,8 @@ export function executeChampionAbility(
   }
 
   c.recallTimer = 0;
+  c.mesh.userData.lastCastSlot = sourceSlot;
+  c.mesh.userData.lastCastChampId = sourceChampId;
 
   // ==================== MÍMICO (Apropriação de Habilidade) ====================
   if (c.championId === 'mimic' && !c.mimicCopiedAbilities[slot]) {
@@ -273,6 +741,7 @@ export function executeChampionAbility(
     c.cooldowns[slot] = 1.5;
     c.mimicCopiedAbilities[slot] = { sourceChampId: targetChamp.championId, slot };
     const copiedName = CHAMPIONS[targetChamp.championId].abilities[slot].name;
+    triggerChampionAnim(c, 'spell_summon', 0.55);
     ctx.spawnRingVFX(c.x, c.z, 2.5, 0xc084fc, 0.55);
     ctx.spawnRingVFX(targetChamp.x, targetChamp.z, 2.2, 0xe879f9, 0.5);
     ctx.spawnFloatingText(c.x, 2.7, c.z, `Copiou: ${copiedName}!`, '#e879f9', 1.15);
@@ -300,6 +769,8 @@ export function executeChampionAbility(
       return executeBerserk(ctx, c, slot, sourceSlot, rank, cost, baseCd * cdScale, targetX, targetZ, targetEntityId);
     case 'martins':
       return executeMartins(ctx, c, slot, sourceSlot, rank, cost, baseCd * cdScale, targetX, targetZ);
+    case 'ariana':
+      return executeAriana(ctx, c, slot, sourceSlot, rank, cost, baseCd * cdScale, targetX, targetZ, targetEntityId);
     case 'mimic':
       return false;
   }
@@ -313,7 +784,7 @@ function findNearestTargetChampion(
   targetEntityId: string | null,
   maxRange: number
 ): ChampionUnit | null {
-  const champs = [ctx.player, ctx.enemyChamp].filter((ch) => ch.alive && ch.id !== caster.id);
+  const champs = [ctx.player, ...ctx.enemyChampions].filter((ch) => ch.alive && ch.id !== caster.id);
   if (targetEntityId) {
     const direct = champs.find((ch) => ch.id === targetEntityId);
     if (direct && Math.hypot(direct.x - caster.x, direct.z - caster.z) <= maxRange) return direct;
@@ -346,15 +817,18 @@ function executeIronGolem(
   targetEntityId: string | null
 ): boolean {
   if (effSlot === 'Q') {
+    cancelGolemHitReaction(c);
     c.resource -= cost;
     c.cooldowns[slot] = cd;
     c.golemQTimer = 3.0;
-    ctx.spawnRingVFX(c.x, c.z, 2.0, 0xfbbf24, 0.4);
+    c.golemQAnimTimer = 0.56;
+    c.golemQPeakFired = false;
+    triggerChampionAnim(c, 'golem_q_flex', 0.56);
     ctx.spawnFloatingText(c.x, 2.6, c.z, 'Impacto Suspensor!', '#fbbf24', 1.0);
-    soundEngine.playHit(true);
     return true;
   }
   if (effSlot === 'W') {
+    cancelGolemHitReaction(c);
     const dx = targetX - c.x;
     const dz = targetZ - c.z;
     const len = Math.hypot(dx, dz) || 1;
@@ -366,21 +840,25 @@ function executeIronGolem(
     c.golemWHitIds.clear();
     c.moveTarget = null;
     c.attackTargetId = null;
+    ctx.onGolemWStart(c.x, c.z, c.golemWDir.x, c.golemWDir.z);
     soundEngine.playSteamClang();
     return true;
   }
   if (effSlot === 'E') {
+    cancelGolemHitReaction(c);
     c.resource -= cost;
     c.cooldowns[slot] = cd;
     c.golemETimer = 4.0;
     c.golemESteamTimer = 0;
+    c.golemEAnimTimer = 0.85;
+    c.golemEPeakFired = false;
+    c.golemEShieldPop = 0;
+    triggerChampionAnim(c, 'golem_e_stomp', 0.85);
     const shieldAmount = 110 + rank * 42 + c.maxHp * 0.12;
     c.shield = Math.max(c.shield, shieldAmount);
     c.shieldTimer = 4.0;
     ctx.recalculateStats(c);
-    ctx.spawnRingVFX(c.x, c.z, 2.4, 0x38bdf8, 0.5);
     ctx.spawnFloatingText(c.x, 2.7, c.z, `Escudo +${Math.round(shieldAmount)}`, '#38bdf8', 1.05);
-    soundEngine.playSteamClang();
     return true;
   }
   if (effSlot === 'R') {
@@ -399,6 +877,7 @@ function executeIronGolem(
       if (c.isPlayer) ctx.spawnFloatingText(c.x, 2.4, c.z, 'Nenhum alvo no alcance!', '#ef4444', 0.9);
       return false;
     }
+    cancelGolemHitReaction(c);
     c.resource -= cost;
     c.cooldowns[slot] = cd;
     c.facing = Math.atan2(target.x - c.x, target.z - c.z);
@@ -406,14 +885,14 @@ function executeIronGolem(
     c.moveTarget = null;
     const initialDmg = 145 + rank * 85 + c.ad * 1.05;
     const landDmg = 115 + rank * 65 + c.ad * 0.75;
-    ctx.applyDamage(target, initialDmg, c, { x: c.x, z: c.z }, true);
+    ctx.applyDamage(target, initialDmg, c, { x: c.x, z: c.z }, true, true);
     ctx.launchAirborne(target, 1.35, 7.8, {
       sourceId: c.id,
       team: c.team as Team,
       damage: landDmg,
       radius: 3.8,
     });
-    ctx.spawnRingVFX(target.x, target.z, 2.8, 0xef4444, 0.55);
+    ctx.onGolemRLaunch(c.x, c.z, target.x, target.z);
     ctx.spawnFloatingText(target.x, 3.2, target.z, 'LANÇAMENTO COLOSSAL!', '#ef4444', 1.2);
     soundEngine.playKnockup();
     return true;
@@ -434,13 +913,20 @@ function executeRaku(
   targetZ: number
 ): boolean {
   if (effSlot === 'Q') {
+    if (c.rakuQCharges <= 0) {
+      if (c.isPlayer) ctx.spawnFloatingText(c.x, 2.3, c.z, 'Sem shurikens carregadas!', '#2dd4bf', 0.9);
+      return false;
+    }
     const dx = targetX - c.x;
     const dz = targetZ - c.z;
     const len = Math.hypot(dx, dz) || 1;
     c.resource -= cost;
-    c.cooldowns[slot] = cd;
+    c.rakuQCharges = Math.max(0, c.rakuQCharges - 1);
+    if (c.rakuQRechargeTimer <= 0) {
+      c.rakuQRechargeTimer = cd;
+    }
+    c.cooldowns[slot] = c.rakuQCharges > 0 ? 0.25 : c.rakuQRechargeTimer;
     c.facing = Math.atan2(dx / len, dz / len);
-    ctx.clearStuckShurikensFor(c.id);
     const sMesh = createShurikenMesh(0.72, 0x2dd4bf);
     sMesh.position.set(c.x, 1.0, c.z);
     ctx.scene.add(sMesh);
@@ -454,19 +940,22 @@ function executeRaku(
       z: c.z + (dz / len) * 0.9,
       dirX: dx / len,
       dirZ: dz / len,
-      speed: 25,
+      speed: ctx.getProjectileSpeed ? ctx.getProjectileSpeed('raku_q', 25) : 25,
       distanceTraveled: 0,
-      maxDistance: 11.5,
+      maxDistance: getEffectiveRange(ctx, 'raku_turtle', 'Q', 11.5),
       radius: 0.65,
       damage: 70 + rank * 36 + c.ad * 0.85,
+      sourceSlot: 'Q',
       hitIds: new Set(),
       mesh: sMesh,
     });
     soundEngine.playShurikenThrow();
+    triggerChampionAnim(c, 'throw_cast', 0.34);
+    ctx.onZacQThrow(c.x, c.z, dx / len, dz / len);
     return true;
   }
   if (effSlot === 'W') {
-    const stuck = ctx.getActiveShurikenFor(c.id);
+    const stuck = ctx.getActiveShurikenFor(c.id, targetX, targetZ);
     if (!stuck) {
       if (c.isPlayer) ctx.spawnFloatingText(c.x, 2.3, c.z, 'Nenhuma shuriken presa!', '#2dd4bf', 0.9);
       return false;
@@ -478,7 +967,8 @@ function executeRaku(
     c.resource -= cost;
     c.cooldowns[slot] = cd;
     c.moveTarget = null;
-    ctx.spawnRingVFX(c.x, c.z, 1.6, 0x94a3b8, 0.4);
+    const originX = c.x;
+    const originZ = c.z;
     if (stuck.attachedTargetId) {
       const enemy = ctx.findEntityById(stuck.attachedTargetId);
       if (enemy && enemy.alive) {
@@ -493,10 +983,12 @@ function executeRaku(
         c.x = dest.x;
         c.z = dest.z;
         c.facing = Math.atan2(enemy.x - c.x, enemy.z - c.z);
-        ctx.applyDamage(enemy, 72 + rank * 38 + c.ad * 0.8, c, { x: c.x, z: c.z }, true);
+        ctx.applyDamage(enemy, 72 + rank * 38 + c.ad * 0.8, c, { x: c.x, z: c.z }, true, true);
         ctx.applyBleed(enemy, c, 24 + rank * 12 + c.ad * 0.28);
         ctx.spawnFloatingText(enemy.x, 2.6, enemy.z, 'Retorno Cortante!', '#34d399', 1.1);
-        ctx.spawnRingVFX(enemy.x, enemy.z, 2.2, 0x34d399, 0.45);
+        ctx.onZacWTeleport(originX, originZ, enemy.x, enemy.z, true);
+      } else {
+        ctx.onZacWTeleport(originX, originZ, c.x, c.z, false);
       }
     } else {
       const dest = ctx.clampToWalkable(
@@ -506,11 +998,19 @@ function executeRaku(
       );
       c.x = dest.x;
       c.z = dest.z;
-      c.cooldowns.Q = Math.max(0, c.cooldowns.Q * 0.7);
-      ctx.spawnRingVFX(c.x, c.z, 1.9, 0x2dd4bf, 0.45);
-      ctx.spawnFloatingText(c.x, 2.4, c.z, 'Shuriken Recuperada', '#2dd4bf', 0.95);
+      c.rakuQCharges = Math.min(3, c.rakuQCharges + 1);
+      if (c.rakuQCharges >= 3) c.rakuQRechargeTimer = 0;
+      const qSlot = c.championId === 'mimic'
+        ? (['Q', 'W', 'E', 'R'] as AbilitySlot[]).find(
+            (s) => c.mimicCopiedAbilities[s]?.sourceChampId === 'raku_turtle' && c.mimicCopiedAbilities[s]?.slot === 'Q'
+          )
+        : 'Q';
+      if (qSlot) c.cooldowns[qSlot] = 0;
+      ctx.onZacWTeleport(originX, originZ, c.x, c.z, false);
+      ctx.spawnFloatingText(c.x, 2.4, c.z, 'Shuriken Recuperada (+1)', '#2dd4bf', 0.95);
     }
-    ctx.clearStuckShurikensFor(c.id);
+    triggerChampionAnim(c, 'slash_heavy', 0.42);
+    ctx.removeStuckShuriken(stuck.id);
     soundEngine.playTeleportSlash();
     return true;
   }
@@ -519,6 +1019,7 @@ function executeRaku(
     c.cooldowns[slot] = cd;
     c.rakuETimer = 2.5;
     c.rakuETickTimer = 0;
+    c.rakuBackflipTimer = 0.26;
     ctx.recalculateStats(c);
     ctx.spawnRingVFX(c.x, c.z, 2.9, 0x14b8a6, 0.4);
     soundEngine.playShurikenThrow();
@@ -547,19 +1048,21 @@ function executeRaku(
       z: c.z,
       dirX: dx / len,
       dirZ: dz / len,
-      speed: 18.5,
+      speed: ctx.getProjectileSpeed ? ctx.getProjectileSpeed('raku_r', 18.5) : 18.5,
       distanceTraveled: 0,
-      maxDistance: 14.0,
+      maxDistance: getEffectiveRange(ctx, 'raku_turtle', 'R', 14.0),
       radius: 2.0,
       damage: 135 + rank * 75 + c.ad * 0.95,
       isRiderAttached: true,
       boosted: false,
+      sourceSlot: 'R',
       hitIds: new Set(),
       mesh: rMesh,
     });
     c.rakuRidingR = true;
     c.rakuRProjectileId = projId;
-    ctx.spawnRingVFX(c.x, c.z, 2.6, 0xf43f5e, 0.5);
+    triggerChampionAnim(c, 'thrust_lunge', 0.5);
+    ctx.onZacRLaunch(c.x, c.z, dx / len, dz / len);
     soundEngine.playTeleportSlash();
     return true;
   }
@@ -640,6 +1143,7 @@ function spawnFactoryRobots(ctx: EngineKitContext, s: EngineerStructure, owner: 
       airborneOriginY: 0,
       qKnockupImmunityTimer: 0,
       stunTimer: 0,
+      rootTimer: 0,
       suppressTimer: 0,
       suppressedById: null,
       grabbedById: null,
@@ -652,6 +1156,14 @@ function spawnFactoryRobots(ctx: EngineKitContext, s: EngineerStructure, owner: 
       slowAmount: 0,
       bleeds: [],
       huntMarkTimer: 0,
+      drowsyTimer: 0,
+      drowsySourceId: null,
+      drowsyCastTag: null,
+      sleepTimer: 0,
+      sleepImmunityTimer: 0,
+      mrShredTimer: 0,
+      mrShredAmount: 0,
+      magicResist: 20,
       mesh,
       hitFlashTimer: 0,
     });
@@ -715,6 +1227,7 @@ function executeEngineer(
       airborneOriginY: 0,
       qKnockupImmunityTimer: 0,
       stunTimer: 0,
+      rootTimer: 0,
       suppressTimer: 0,
       suppressedById: null,
       grabbedById: null,
@@ -727,12 +1240,21 @@ function executeEngineer(
       slowAmount: 0,
       bleeds: [],
       huntMarkTimer: 0,
+      drowsyTimer: 0,
+      drowsySourceId: null,
+      drowsyCastTag: null,
+      sleepTimer: 0,
+      sleepImmunityTimer: 0,
+      mrShredTimer: 0,
+      mrShredAmount: 0,
+      magicResist: 25,
       mesh,
       hitFlashTimer: 0,
     };
     ctx.engStructures.push(st);
     spawnFactoryRobots(ctx, st, c);
-    ctx.spawnRingVFX(pos.x, pos.z, 2.2, 0x0ea5e9, 0.45);
+    triggerChampionAnim(c, 'throw_cast', 0.38);
+    ctx.onEngQDeploy(c.x, c.z, pos.x, pos.z);
     soundEngine.playSteamClang();
     return true;
   }
@@ -782,6 +1304,7 @@ function executeEngineer(
       airborneOriginY: 0,
       qKnockupImmunityTimer: 0,
       stunTimer: 0,
+      rootTimer: 0,
       suppressTimer: 0,
       suppressedById: null,
       grabbedById: null,
@@ -794,6 +1317,14 @@ function executeEngineer(
       slowAmount: 0,
       bleeds: [],
       huntMarkTimer: 0,
+      drowsyTimer: 0,
+      drowsySourceId: null,
+      drowsyCastTag: null,
+      sleepTimer: 0,
+      sleepImmunityTimer: 0,
+      mrShredTimer: 0,
+      mrShredAmount: 0,
+      magicResist: 22,
       mesh,
       hitFlashTimer: 0,
     };
@@ -843,6 +1374,7 @@ function executeEngineer(
         airborneOriginY: 0,
         qKnockupImmunityTimer: 0,
         stunTimer: 0,
+        rootTimer: 0,
         suppressTimer: 0,
         suppressedById: null,
         grabbedById: null,
@@ -855,11 +1387,20 @@ function executeEngineer(
         slowAmount: 0,
         bleeds: [],
         huntMarkTimer: 0,
+        drowsyTimer: 0,
+        drowsySourceId: null,
+        drowsyCastTag: null,
+        sleepTimer: 0,
+        sleepImmunityTimer: 0,
+        mrShredTimer: 0,
+        mrShredAmount: 0,
+        magicResist: 15,
         mesh: rMesh,
         hitFlashTimer: 0,
       });
     }
-    ctx.spawnRingVFX(pos.x, pos.z, 2.2, 0xf59e0b, 0.45);
+    triggerChampionAnim(c, 'throw_cast', 0.38);
+    ctx.onEngWDeploy(c.x, c.z, pos.x, pos.z);
     soundEngine.playSteamClang();
     return true;
   }
@@ -895,7 +1436,8 @@ function executeEngineer(
       }
       ctx.spawnFloatingText(allied.x, 2.8, allied.z, 'Artilharia Aprimorada!', '#fbbf24', 1.1);
     }
-    ctx.spawnRingVFX(allied.x, allied.z, 2.8, 0x22d3ee, 0.55);
+    triggerChampionAnim(c, 'spell_summon', 0.45);
+    ctx.onEngEUpgrade(c.x, c.z, allied.x, allied.z, allied.structureType === 'factory');
     soundEngine.playLevelUp();
     return true;
   }
@@ -934,7 +1476,8 @@ function executeEngineer(
         chosen.team = c.team as Team;
         chosen.hijackTimer = 15.0;
       }
-      ctx.spawnRingVFX(chosen.x, chosen.z, 3.6, 0xeab308, 0.65);
+      triggerChampionAnim(c, 'spell_summon', 0.55);
+      ctx.onEngRHijack(c.x, c.z, chosen.x, chosen.z);
       ctx.spawnFloatingText(chosen.x, 3.5, chosen.z, 'MONOPÓLIO! (15s)', '#eab308', 1.25);
       soundEngine.playLevelUp();
       return true;
@@ -952,7 +1495,7 @@ function executeEngineer(
         return fuseAlliedStructures(ctx, c, slot, cost, cd, chosen, otherAllied[0]);
       }
       c.engFusionFirstId = chosen.id;
-      ctx.spawnRingVFX(chosen.x, chosen.z, 2.4, 0xfacc15, 0.5);
+      ctx.onEngRSelectFirst(c.x, c.z, chosen.x, chosen.z);
       ctx.spawnFloatingText(chosen.x, 2.8, chosen.z, '1ª Estrutura! Clique na 2ª com R', '#facc15', 1.0);
       soundEngine.playGoldChime();
       return true;
@@ -1042,6 +1585,7 @@ function fuseAlliedStructures(
     airborneOriginY: 0,
     qKnockupImmunityTimer: 0,
     stunTimer: 0,
+    rootTimer: 0,
     suppressTimer: 0,
     suppressedById: null,
     grabbedById: null,
@@ -1054,11 +1598,20 @@ function fuseAlliedStructures(
     slowAmount: 0,
     bleeds: [],
     huntMarkTimer: 0,
+    drowsyTimer: 0,
+    drowsySourceId: null,
+    drowsyCastTag: null,
+    sleepTimer: 0,
+    sleepImmunityTimer: 0,
+    mrShredTimer: 0,
+    mrShredAmount: 0,
+    magicResist: 38,
     mesh,
     hitFlashTimer: 0,
   };
   ctx.engAutomatons.push(auto);
-  ctx.spawnRingVFX(pos.x, pos.z, 3.8, 0xeab308, 0.65);
+  triggerChampionAnim(c, 'spell_summon', 0.55);
+  ctx.onEngRFusion(s1.x, s1.z, s2.x, s2.z, pos.x, pos.z);
   ctx.spawnFloatingText(pos.x, 3.2, pos.z, 'AUTÔMATO FUNDIDO!', '#eab308', 1.25);
   soundEngine.playLevelUp();
   return true;
@@ -1107,7 +1660,8 @@ function executeMole(
       if (hitEnemy) break;
     }
 
-    ctx.spawnRingVFX(c.x, c.z, 1.5, 0xf97316, 0.35);
+    const startX = c.x;
+    const startZ = c.z;
     c.x = stopPos.x;
     c.z = stopPos.z;
     c.moveTarget = null;
@@ -1116,14 +1670,21 @@ function executeMole(
       const m = ctx.getEnemiesOf(c.team).find((e) => Math.hypot(e.x - c.x, e.z - c.z) <= 2.2);
       if (m) hitEnemy = m;
     }
+    ctx.onMoleQDash(
+      startX,
+      startZ,
+      c.x,
+      c.z,
+      hitEnemy ? { x: hitEnemy.x, z: hitEnemy.z } : null,
+      hitEnemy?.kind === 'champion'
+    );
+    triggerChampionAnim(c, 'thrust_lunge', 0.42);
     if (hitEnemy) {
       const baseDmg = 85 + rank * 35 + c.ad * 0.9;
       const dmg = hitEnemy.kind === 'champion' ? baseDmg * 1.4 : baseDmg;
       ctx.applyDamage(hitEnemy, dmg, c, { x: c.x, z: c.z }, true);
-      ctx.spawnRingVFX(hitEnemy.x, hitEnemy.z, 2.2, 0xfb923c, 0.45);
       soundEngine.playHit(true);
     } else {
-      ctx.spawnRingVFX(c.x, c.z, 1.6, 0xfb923c, 0.35);
       soundEngine.playTeleportSlash();
     }
     return true;
@@ -1144,7 +1705,8 @@ function executeMole(
     c.moleRCaptureTimer = 0;
     c.moleTrailTimer = 0;
     ctx.recalculateStats(c);
-    ctx.spawnRingVFX(c.x, c.z, 2.4, 0xd97706, 0.5);
+    triggerChampionAnim(c, 'overhead_slam', 0.42);
+    ctx.onMoleRBurrowStart(c.x, c.z);
     ctx.spawnFloatingText(c.x, 2.5, c.z, 'Subterrâneo!', '#f97316', 1.1);
     soundEngine.playKnockup();
     return true;
@@ -1170,7 +1732,8 @@ function castMoleEStep(ctx: EngineKitContext, c: ChampionUnit, slot: AbilitySlot
       }
     }
   }
-  ctx.spawnRingVFX(c.x, c.z, radius, step === 2 ? 0xef4444 : 0xd97706, 0.45);
+  triggerChampionAnim(c, 'overhead_slam', 0.38);
+  ctx.onMoleESmash(c.x, c.z, step, radius);
   soundEngine.playKnockup();
 
   if (step >= 2) {
@@ -1194,7 +1757,8 @@ function grantTaigaEssence(ctx: EngineKitContext, c: ChampionUnit, amount: numbe
     c.taigaQ2Window = 0;
     c.taigaWShieldActive = false;
     ctx.recalculateStats(c);
-    ctx.spawnRingVFX(c.x, c.z, 3.6, 0xfb7185, 0.75);
+    ctx.onTaigaSyncWShield(c.id, false, c.x, c.z, 0, 0);
+    ctx.onTaigaTransform(c.x, c.z);
     ctx.spawnFloatingText(c.x, 3.0, c.z, 'FORMA DE TIGRESA!', '#fb7185', 1.35);
     soundEngine.playLevelUp();
   }
@@ -1236,7 +1800,8 @@ function executeTaiga(
       c.shield = Math.max(c.shield, sh);
       c.shieldTimer = 3.2;
       c.cooldowns[slot] = 0.35;
-      ctx.spawnRingVFX(c.x, c.z, 2.4, 0xfbbf24, 0.5);
+      triggerChampionAnim(c, 'guard_brace', 0.45);
+      ctx.onTaigaSyncWShield(c.id, true, c.x, c.z, 0, 0.016);
       ctx.spawnFloatingText(c.x, 2.5, c.z, 'Bênção da Guardiã', '#fbbf24', 1.0);
       soundEngine.playScrapPickup();
       return true;
@@ -1250,6 +1815,7 @@ function executeTaiga(
       c.taigaEHitIds.clear();
       c.taigaEFireTimer = 0;
       c.moveTarget = null;
+      triggerChampionAnim(c, 'thrust_lunge', 0.42);
       soundEngine.playTeleportSlash();
       return true;
     }
@@ -1267,13 +1833,14 @@ function executeTaiga(
             const missingPct = 1 - e.hp / Math.max(1, e.maxHp);
             const centerBonus = dot > 0.85 ? 1.3 : 1.0;
             const dmg = (150 + rank * 80 + c.ad * 1.1) * (1 + missingPct * 0.65) * centerBonus;
-            ctx.applyDamage(e, dmg, c, { x: c.x, z: c.z }, true);
+            ctx.applyDamage(e, dmg, c, { x: c.x, z: c.z }, true, centerBonus > 1);
             e.slowTimer = 1.4;
             e.slowAmount = 0.32;
           }
         }
       }
-      ctx.spawnRingVFX(c.x + nx * 2.5, c.z + nz * 2.5, 4.2, 0xe11d48, 0.6);
+      triggerChampionAnim(c, 'overhead_slam', 0.55);
+      ctx.onTaigaHumanR(c.x, c.z, nx, nz);
       ctx.spawnFloatingText(c.x, 2.9, c.z, 'JULGAMENTO CELESTIAL!', '#fb7185', 1.2);
       soundEngine.playKnockup();
       return true;
@@ -1292,7 +1859,7 @@ function executeTaiga(
           e.huntMarkTimer = 5.0;
         }
       }
-      ctx.spawnRingVFX(c.x + nx * 1.1, c.z + nz * 1.1, 2.6, 0xfb7185, 0.35);
+      ctx.onTaigaTigerQ(c.x, c.z, c.facing);
       soundEngine.playShurikenThrow();
       return true;
     }
@@ -1307,7 +1874,7 @@ function executeTaiga(
           e.huntMarkTimer = 5.0;
         }
       }
-      ctx.spawnRingVFX(c.x, c.z, 4.2, 0xf43f5e, 0.5);
+      ctx.onTaigaTigerW(c.x, c.z);
       ctx.spawnFloatingText(c.x, 2.7, c.z, 'RUGIDO!', '#f43f5e', 1.15);
       soundEngine.playKnockup();
       return true;
@@ -1316,19 +1883,23 @@ function executeTaiga(
       c.resource -= cost;
       c.cooldowns[slot] = cd;
       const dest = clampTargetPoint(ctx, c, targetX, targetZ, 7.5, c.radius);
-      ctx.spawnRingVFX(c.x, c.z, 1.5, 0xfb923c, 0.35);
+      const fromX = c.x;
+      const fromZ = c.z;
       c.x = dest.x;
       c.z = dest.z;
       c.facing = Math.atan2(nx, nz);
       c.moveTarget = null;
       const baseDmg = 80 + rank * 35 + c.ad * 0.85;
+      let hitMarked = false;
       for (const e of ctx.getEnemiesOf(c.team)) {
         if (e.kind !== 'nexus' && Math.hypot(e.x - c.x, e.z - c.z) <= 3.1) {
-          const mult = e.huntMarkTimer > 0 ? 1.35 : 1.0;
+          const isMarked = e.huntMarkTimer > 0;
+          if (isMarked) hitMarked = true;
+          const mult = isMarked ? 1.35 : 1.0;
           ctx.applyDamage(e, baseDmg * mult, c, { x: c.x, z: c.z }, true);
         }
       }
-      ctx.spawnRingVFX(c.x, c.z, 3.0, 0xfb923c, 0.45);
+      ctx.onTaigaTigerE(fromX, fromZ, c.x, c.z, hitMarked);
       soundEngine.playHit(true);
       return true;
     }
@@ -1376,11 +1947,12 @@ function performTaigaScytheArc(ctx: EngineKitContext, c: ChampionUnit, rank: num
     const dist = Math.hypot(e.x - c.x, e.z - c.z);
     if (e.kind !== 'nexus' && dist <= 3.7) {
       const sweetSpot = dist >= 2.1 ? 1.25 : 1.0;
-      ctx.applyDamage(e, dmg * sweetSpot, c, { x: c.x, z: c.z }, true);
+      ctx.applyDamage(e, dmg * sweetSpot, c, { x: c.x, z: c.z }, true, sweetSpot > 1);
       ctx.applyBleed(e, c, 12 + rank * 6 + c.ad * 0.14, 'burn');
     }
   }
-  ctx.spawnRingVFX(c.x, c.z, 3.6, isSecond ? 0xfbbf24 : 0xf43f5e, 0.35);
+  triggerChampionAnim(c, 'slash_heavy', 0.4);
+  ctx.onTaigaHumanQ(c.x, c.z, c.facing, isSecond);
   soundEngine.playShurikenThrow();
 }
 
@@ -1406,14 +1978,17 @@ function detonateTaigaW(ctx: EngineKitContext, c: ChampionUnit, slot: AbilitySlo
   c.shield = 0;
   c.shieldTimer = 0;
   c.cooldowns[slot] = (CHAMPIONS.taiga.abilities.W.cooldowns[rank - 1] ?? 9) * cdScale;
-  const dmg = 75 + rank * 32 + c.taigaWStoredEnergy * 0.85;
+  const stored = c.taigaWStoredEnergy;
+  const dmg = 75 + rank * 32 + stored * 0.85;
   c.taigaWStoredEnergy = 0;
   for (const e of ctx.getEnemiesOf(c.team)) {
     if (e.kind !== 'nexus' && Math.hypot(e.x - c.x, e.z - c.z) <= 3.8) {
       ctx.applyDamage(e, dmg, c, { x: c.x, z: c.z }, true);
     }
   }
-  ctx.spawnRingVFX(c.x, c.z, 3.8, 0xfbbf24, 0.5);
+  triggerChampionAnim(c, 'overhead_slam', 0.42);
+  ctx.onTaigaSyncWShield(c.id, false, c.x, c.z, 0, 0);
+  ctx.onTaigaHumanWDetonate(c.x, c.z, 3.8, stored);
   soundEngine.playKnockup();
 }
 
@@ -1451,7 +2026,8 @@ function executeZombieKing(
       frost: '#38bdf8',
       repel: '#a855f7',
     };
-    ctx.spawnRingVFX(c.x, c.z, 2.2, 0xa855f7, 0.45);
+    triggerChampionAnim(c, 'spell_summon', 0.45);
+    ctx.onZombieQEnchant(c.x, c.z, pick);
     ctx.spawnFloatingText(c.x, 2.7, c.z, labelMap[pick], colMap[pick], 1.1);
     soundEngine.playGoldChime();
     return true;
@@ -1466,6 +2042,7 @@ function executeZombieKing(
     c.resource -= cost;
     c.cooldowns[slot] = cd;
     c.facing = Math.atan2(nx, nz);
+    const activeEnchant: ArcaneEnchant = c.zombieEnchantTimer > 0 ? c.zombieEnchant : 'none';
 
     if (c.zombieWeapon === 'sword') {
       const dmg = 85 + rank * 38 + c.ad * 0.95;
@@ -1474,14 +2051,12 @@ function executeZombieKing(
           ctx.applyDamage(e, dmg, c, { x: c.x, z: c.z }, true);
         }
       }
-      ctx.spawnRingVFX(c.x + nx * 1.5, c.z + nz * 1.5, 3.0, 0x84cc16, 0.4);
+      triggerChampionAnim(c, 'slash_heavy', 0.44);
+      ctx.onZombieWSwordCleave(c.x, c.z, nx, nz, activeEnchant);
       soundEngine.playHit(true);
     } else if (c.zombieWeapon === 'trident') {
-      const tMesh = new THREE.Mesh(
-        new THREE.ConeGeometry(0.22, 1.4, 6),
-        new THREE.MeshBasicMaterial({ color: 0xa3e635 })
-      );
-      tMesh.rotation.x = Math.PI / 2;
+      const tMesh = ctx.onZombieWTridentCreate(activeEnchant);
+      tMesh.rotation.y = Math.atan2(nx, nz);
       tMesh.position.set(c.x, 1.0, c.z);
       ctx.scene.add(tMesh);
       ctx.projectiles.push({
@@ -1494,14 +2069,18 @@ function executeZombieKing(
         z: c.z + nz * 0.8,
         dirX: nx,
         dirZ: nz,
-        speed: 22,
+        speed: ctx.getProjectileSpeed ? ctx.getProjectileSpeed('zombie_trident', 22) : 22,
         distanceTraveled: 0,
-        maxDistance: 9.5,
+        maxDistance: getEffectiveRange(ctx, 'zombie_king', 'W', 9.5),
         radius: 0.75,
         damage: 90 + rank * 40 + c.ad * 0.9,
+        zombieEnchant: activeEnchant,
+        sourceSlot: 'W',
         hitIds: new Set(),
         mesh: tMesh,
       });
+      triggerChampionAnim(c, 'throw_cast', 0.4);
+      ctx.onZombieWTridentCast(c.x, c.z, nx, nz, activeEnchant);
       soundEngine.playShurikenThrow();
     } else {
       // Lance piercing dash
@@ -1520,6 +2099,9 @@ function executeZombieKing(
     const order: ZombieWeapon[] = ['sword', 'trident', 'lance'];
     c.zombieWeapon = order[(order.indexOf(c.zombieWeapon) + 1) % order.length];
     ctx.recalculateStats(c);
+    const activeEnchant: ArcaneEnchant = c.zombieEnchantTimer > 0 ? c.zombieEnchant : 'none';
+    triggerChampionAnim(c, 'slash_heavy', 0.3);
+    ctx.onZombieWeaponSwap(c.x, c.z, c.zombieWeapon, activeEnchant);
     const label = c.zombieWeapon === 'sword' ? 'Espada' : c.zombieWeapon === 'trident' ? 'Tridente' : 'Lança';
     ctx.spawnFloatingText(c.x, 2.5, c.z, `Arma: ${label}`, '#84cc16', 1.0);
     soundEngine.playGoldChime();
@@ -1541,7 +2123,8 @@ function executeZombieKing(
       ctx.scene.add(zm);
       c.zombieHordeMeshes.push(zm);
     }
-    ctx.spawnRingVFX(c.x, c.z, 4.0, 0x84cc16, 0.7);
+    triggerChampionAnim(c, 'spell_summon', 0.65);
+    ctx.onZombieRLegionSummon(c.x, c.z);
     ctx.spawnFloatingText(c.x, 3.0, c.z, 'LEGIÃO DOS CONDENADOS!', '#a3e635', 1.25);
     soundEngine.playLevelUp();
     return true;
@@ -1593,6 +2176,7 @@ function executeDesertMonk(
       suppressTargetId: null,
       mesh,
     });
+    triggerChampionAnim(c, 'overhead_slam', 0.42);
     soundEngine.playHit(false);
     return true;
   }
@@ -1620,6 +2204,7 @@ function executeDesertMonk(
         e.thrownFriendly = false;
       }
     }
+    triggerChampionAnim(c, 'thrust_lunge', 0.38);
     ctx.spawnRingVFX(c.x + nx * 2.4, c.z + nz * 2.4, hitAny ? 3.2 : 2.2, 0xf59e0b, 0.4);
     soundEngine.playKnockup();
     return true;
@@ -1648,6 +2233,7 @@ function executeDesertMonk(
       suppressTargetId: null,
       mesh,
     });
+    triggerChampionAnim(c, 'spell_summon', 0.48);
     ctx.spawnRingVFX(pos.x, pos.z, radius, 0xd97706, 0.55);
     soundEngine.playSteamClang();
     return true;
@@ -1695,6 +2281,7 @@ function executeDesertMonk(
       suppressTargetId: centerTarget?.id ?? null,
       mesh,
     });
+    triggerChampionAnim(c, 'spell_summon', 0.55);
     ctx.spawnRingVFX(pos.x, pos.z, radius, 0xb45309, 0.65);
     soundEngine.playKnockup();
     return true;
@@ -1755,6 +2342,7 @@ function executeBerserk(
     c.berserkGrabWindowTimer = 2.6;
     picked.grabbedById = c.id;
     c.cooldowns[slot] = 0.25;
+    triggerChampionAnim(c, 'guard_brace', 0.32);
     ctx.spawnFloatingText(c.x, 2.8, c.z, `Agarrado: ${picked.name}!`, '#ea580c', 1.05);
     soundEngine.playHit(true);
 
@@ -1783,6 +2371,7 @@ function executeBerserk(
         }
       }
     }
+    triggerChampionAnim(c, 'overhead_slam', 0.48);
     ctx.spawnRingVFX(c.x, c.z, 2.6, 0xef4444, 0.45);
     ctx.spawnRingVFX(c.x, c.z, 5.2, 0xb91c1c, 0.6);
     soundEngine.playKnockup();
@@ -1843,6 +2432,7 @@ function throwBerserkGrabbed(
   if (grabbed.team !== c.team) {
     ctx.applyDamage(grabbed, 70 + rank * 35 + c.ad * 0.85, c, { x: c.x, z: c.z }, true);
   }
+  triggerChampionAnim(c, 'throw_cast', 0.42);
   ctx.spawnRingVFX(c.x, c.z, 2.2, 0xea580c, 0.35);
   soundEngine.playKnockup();
   return true;
@@ -1886,6 +2476,7 @@ function executeMartins(
     c.martinsWGuardTimer = 1.6;
     c.martinsWBlocked = false;
     c.martinsWCounterWindow = 0;
+    triggerChampionAnim(c, 'guard_brace', 0.55);
     ctx.spawnRingVFX(c.x, c.z, 2.1, 0x38bdf8, 0.45);
     ctx.spawnFloatingText(c.x, 2.5, c.z, 'Guarda de Ferro!', '#38bdf8', 1.0);
     soundEngine.playSteamClang();
@@ -1916,6 +2507,7 @@ function executeMartins(
       c.martinsEBuffRange = true;
       ctx.recalculateStats(c);
     }
+    triggerChampionAnim(c, 'thrust_lunge', 0.34);
     ctx.spawnRingVFX(c.x, c.z, 2.8, 0xfacc15, 0.45);
     soundEngine.playTeleportSlash();
     return true;
@@ -1983,6 +2575,7 @@ function castMartinsQStep(
       }
     }
   }
+  triggerChampionAnim(c, step === 0 ? 'thrust_lunge' : step === 1 ? 'kick_combo' : 'overhead_slam', step === 2 ? 0.42 : 0.34);
   ctx.spawnRingVFX(c.x + nx * 1.0, c.z + nz * 1.0, radius, 0xfacc15, 0.3);
   soundEngine.playHit(step > 0);
 
@@ -2025,9 +2618,316 @@ function castMartinsWCounter(
     }
   }
   addMartinsCadence(ctx, c, 2);
+  triggerChampionAnim(c, 'slash_heavy', 0.4);
   ctx.spawnRingVFX(c.x, c.z, 3.1, 0x38bdf8, 0.45);
   ctx.spawnFloatingText(c.x, 2.8, c.z, 'CONTRA-ATAQUE! +2 Cadência', '#facc15', 1.15);
   soundEngine.playKnockup();
+  return true;
+}
+
+// ==================== 11. ARIANA ====================
+
+export function hasActiveArianaDream(ctx: EngineKitContext, caster: ChampionUnit): boolean {
+  return ctx.dreamDimensions.some((d) => d.ownerId === caster.id && d.lifeRemaining > 0);
+}
+
+export function applyArianaDrowsy(
+  ctx: EngineKitContext,
+  caster: ChampionUnit,
+  target: CombatEntity,
+  castTag: string,
+  allowSleepTrigger = true
+) {
+  if (!target.alive || target.kind === 'turret' || target.kind === 'nexus' || target.kind === 'eng_structure') return;
+  if (target.sleepTimer > 0) return;
+
+  if (target.drowsyTimer > 0 && target.drowsyCastTag !== castTag && allowSleepTrigger) {
+    if (target.sleepImmunityTimer <= 0) {
+      target.drowsyTimer = 0;
+      target.drowsyCastTag = null;
+      target.drowsySourceId = null;
+      target.sleepTimer = 1.65;
+      target.sleepImmunityTimer = 6.0;
+      target.pendingAttackTargetId = null;
+      if (target.kind === 'champion') {
+        const ch = target as ChampionUnit;
+        ch.moveTarget = null;
+        ch.attackTargetId = null;
+        ch.recallTimer = 0;
+      }
+      ctx.onArianaSleepTrigger(target.x, target.z);
+      ctx.spawnFloatingText(target.x, 2.55, target.z, 'ADORMECIDO!', '#e879f9', 1.2);
+      soundEngine.playKnockup();
+    } else {
+      target.drowsyTimer = 3.8;
+      target.drowsySourceId = caster.id;
+      target.drowsyCastTag = castTag;
+    }
+    return;
+  }
+
+  target.drowsyTimer = 3.8;
+  target.drowsySourceId = caster.id;
+  target.drowsyCastTag = castTag;
+  ctx.spawnFloatingText(target.x, 2.15, target.z, 'Sonolento', '#c084fc', 0.85);
+}
+
+function executeAriana(
+  ctx: EngineKitContext,
+  c: ChampionUnit,
+  slot: AbilitySlot,
+  effSlot: AbilitySlot,
+  rank: number,
+  cost: number,
+  cd: number,
+  targetX: number,
+  targetZ: number,
+  targetEntityId: string | null
+): boolean {
+  const empowered = hasActiveArianaDream(ctx, c);
+
+  if (effSlot === 'Q') {
+    const qRange = getEffectiveRange(ctx, 'ariana', 'Q', 8.5);
+    const qRadius = getEffectiveAoe(ctx, 'ariana', 'Q', 3.4);
+    const pos = clampTargetPoint(ctx, c, targetX, targetZ, qRange, 0.5);
+    c.resource -= cost;
+    c.cooldowns[slot] = cd;
+    c.facing = Math.atan2(pos.x - c.x, pos.z - c.z);
+
+    const mesh = createSandZoneMesh('dream_garden', qRadius);
+    mesh.position.set(pos.x, 0, pos.z);
+    ctx.scene.add(mesh);
+
+    const zoneId = ctx.uid('ariq');
+    ctx.sandZones.push({
+      id: zoneId,
+      kind: 'dream_garden',
+      ownerId: c.id,
+      team: c.team as Team,
+      x: pos.x,
+      z: pos.z,
+      radius: qRadius,
+      delayTimer: 0,
+      lifeRemaining: 6.0,
+      tickTimer: 0.02,
+      qChargedTimer: 0,
+      suppressTargetId: null,
+      empowered,
+      mesh,
+    });
+
+    triggerChampionAnim(c, 'spell_summon', 0.42);
+    ctx.onArianaQCast(pos.x, pos.z, qRadius, empowered);
+    soundEngine.playLevelUp();
+    return true;
+  }
+
+  if (effSlot === 'W') {
+    const pos = clampTargetPoint(ctx, c, targetX, targetZ, 7.5, 0.4);
+    const enemiesInRange = ctx
+      .getEnemiesOf(c.team)
+      .filter((e) => e.kind !== 'nexus' && e.kind !== 'turret' && Math.hypot(e.x - c.x, e.z - c.z) <= 8.2);
+
+    let primary: CombatEntity | null = null;
+    if (targetEntityId) {
+      primary = enemiesInRange.find((e) => e.id === targetEntityId) ?? null;
+    }
+    if (!primary && enemiesInRange.length > 0) {
+      enemiesInRange.sort((a, b) => Math.hypot(a.x - pos.x, a.z - pos.z) - Math.hypot(b.x - pos.x, b.z - pos.z));
+      if (Math.hypot(enemiesInRange[0].x - pos.x, enemiesInRange[0].z - pos.z) <= 4.8) {
+        primary = enemiesInRange[0];
+      }
+    }
+
+    c.resource -= cost;
+    c.cooldowns[slot] = cd;
+    const waveX = primary ? primary.x : pos.x;
+    const waveZ = primary ? primary.z : pos.z;
+    c.facing = Math.atan2(waveX - c.x, waveZ - c.z);
+
+    const wCastTag = ctx.uid('ariw');
+    const spreadTargets: Array<{ x: number; z: number }> = [];
+    let spreadKind: 'drowsy' | 'slow' | 'none' = 'none';
+    let grantedShield = false;
+
+    if (primary) {
+      const hadSleep = primary.sleepTimer > 0;
+      const hadDrowsy = primary.drowsyTimer > 0;
+      const hadSlow = primary.slowTimer > 0;
+      const slowDur = Math.max(1.8, primary.slowTimer);
+      const slowAmt = Math.max(0.32, primary.slowAmount);
+
+      if (hadSleep || hadDrowsy) spreadKind = 'drowsy';
+      else if (hadSlow) spreadKind = 'slow';
+
+      const wDmg = 72 + rank * 34 + c.level * 6;
+      ctx.applyDamage(primary, wDmg, c, { x: c.x, z: c.z }, true, false, true);
+      applyArianaDrowsy(ctx, c, primary, wCastTag, true);
+
+      for (const e of ctx.getEnemiesOf(c.team)) {
+        if (e.id === primary.id || e.kind === 'nexus' || e.kind === 'turret' || e.kind === 'eng_structure') continue;
+        if (Math.hypot(e.x - waveX, e.z - waveZ) <= 5.0 + e.radius * 0.4) {
+          ctx.applyDamage(e, 38 + rank * 18 + c.level * 4, c, { x: waveX, z: waveZ }, true, false, true);
+          let didSpread = false;
+
+          // If target is sleeping or drowsy -> spread Drowsy (never full sleep)
+          if (hadSleep || hadDrowsy) {
+            if (e.sleepTimer <= 0) {
+              e.drowsyTimer = Math.max(e.drowsyTimer, 3.8);
+              e.drowsySourceId = c.id;
+              e.drowsyCastTag = wCastTag;
+              didSpread = true;
+            }
+          }
+          if (hadSlow) {
+            e.slowTimer = Math.max(e.slowTimer, slowDur);
+            e.slowAmount = Math.max(e.slowAmount, slowAmt);
+            if (e.kind === 'champion') ctx.recalculateStats(e as ChampionUnit);
+            didSpread = true;
+          }
+
+          if (didSpread) {
+            spreadTargets.push({ x: e.x, z: e.z });
+          }
+        }
+      }
+
+      if (empowered && (hadSleep || hadDrowsy || hadSlow || spreadTargets.length > 0)) {
+        const sh = 95 + rank * 35 + c.level * 12;
+        c.shield = Math.max(c.shield, sh);
+        c.shieldTimer = Math.max(c.shieldTimer, 3.5);
+        grantedShield = true;
+        ctx.spawnFloatingText(c.x, 2.5, c.z, `+${sh} Escudo`, '#f5d0fe', 1.05);
+      }
+    }
+
+    triggerChampionAnim(c, 'throw_cast', 0.36);
+    ctx.onArianaWEchoWave(waveX, waveZ, spreadTargets, spreadKind, grantedShield);
+    soundEngine.playShurikenThrow();
+    return true;
+  }
+
+  if (effSlot === 'E') {
+    const dx = targetX - c.x;
+    const dz = targetZ - c.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = dx / len;
+    const nz = dz / len;
+
+    c.resource -= cost;
+    c.cooldowns[slot] = 0.14; // short debounce while recasts are available
+    c.facing = Math.atan2(nx, nz);
+
+    const mesh = ctx.onArianaECreate();
+    mesh.position.set(c.x, 1.15, c.z);
+    ctx.scene.add(mesh);
+
+    const projId = ctx.uid('arie');
+    c.arianaButterflyId = projId;
+
+    ctx.projectiles.push({
+      id: projId,
+      kind: 'ariana_e',
+      ownerId: c.id,
+      team: c.team as Team,
+      x: c.x,
+      y: 1.15,
+      z: c.z,
+      dirX: nx,
+      dirZ: nz,
+      targetDirX: nx,
+      targetDirZ: nz,
+      speed: ctx.getProjectileSpeed ? ctx.getProjectileSpeed('ariana_e', 11.5) : 11.5,
+      distanceTraveled: 0,
+      maxDistance: getEffectiveRange(ctx, 'ariana', 'E', 8.5),
+      radius: 1.05,
+      damage: 85 + rank * 38 + c.level * 7,
+      empowered,
+      recastsRemaining: 4,
+      recastCount: 0,
+      sourceSlot: 'E',
+      hitIds: new Set(),
+      mesh,
+    });
+
+    triggerChampionAnim(c, 'attack_ranged', 0.34);
+    soundEngine.playShurikenThrow();
+    return true;
+  }
+
+  if (effSlot === 'R') {
+    const rRange = getEffectiveRange(ctx, 'ariana', 'R', 6.0);
+    const radius = getEffectiveAoe(ctx, 'ariana', 'R', 13.5);
+    const pos = clampTargetPoint(ctx, c, targetX, targetZ, rRange, 0.5);
+    c.resource -= cost;
+    c.cooldowns[slot] = cd;
+    c.facing = Math.atan2(pos.x - c.x, pos.z - c.z);
+
+    // Replace existing Dream Dimension owned by this caster if any
+    for (let i = ctx.dreamDimensions.length - 1; i >= 0; i--) {
+      if (ctx.dreamDimensions[i].ownerId === c.id) {
+        ctx.dreamDimensions.splice(i, 1);
+      }
+    }
+
+    const dimId = ctx.uid('arir');
+    ctx.dreamDimensions.push({
+      id: dimId,
+      ownerId: c.id,
+      team: c.team as Team,
+      x: pos.x,
+      z: pos.z,
+      radius,
+      lifeRemaining: 10.0,
+    });
+    c.arianaRZoneId = dimId;
+
+    // Immediately update MS slow for enemies inside
+    for (const ch of [ctx.player, ...ctx.enemyChampions]) {
+      if (ch.alive && ch.team !== c.team) ctx.recalculateStats(ch);
+    }
+
+    triggerChampionAnim(c, 'spell_summon', 0.55);
+    ctx.onArianaRCast(pos.x, pos.z, radius);
+    ctx.spawnFloatingText(c.x, 2.8, c.z, 'DIMENSÃO DOS SONHOS!', '#c084fc', 1.25);
+    soundEngine.playLevelUp();
+    return true;
+  }
+
+  return false;
+}
+
+function recastArianaE(
+  ctx: EngineKitContext,
+  c: ChampionUnit,
+  slot: AbilitySlot,
+  bf: EngineKitContext['projectiles'][number],
+  targetX: number,
+  targetZ: number
+): boolean {
+  let dx = targetX - bf.x;
+  let dz = targetZ - bf.z;
+  let len = Math.hypot(dx, dz);
+  if (len < 0.25) {
+    dx = targetX - c.x;
+    dz = targetZ - c.z;
+    len = Math.hypot(dx, dz);
+  }
+  const nx = len > 0.05 ? dx / len : bf.dirX;
+  const nz = len > 0.05 ? dz / len : bf.dirZ;
+
+  bf.targetDirX = nx;
+  bf.targetDirZ = nz;
+  bf.maxDistance += 6.2;
+  bf.recastsRemaining = Math.max(0, (bf.recastsRemaining ?? 1) - 1);
+  bf.recastCount = (bf.recastCount ?? 0) + 1;
+  bf.empowered = hasActiveArianaDream(ctx, c);
+  c.cooldowns[slot] = 0.12;
+  c.facing = Math.atan2(nx, nz);
+
+  triggerChampionAnim(c, 'attack_ranged', 0.25);
+  ctx.onArianaERecast(bf.x, bf.y, bf.z, !!bf.empowered);
+  soundEngine.playShurikenThrow();
   return true;
 }
 
@@ -2064,6 +2964,7 @@ export function applyPassiveAndKitOnDamageTaken(
     const len = Math.hypot(dx, dz) || 1;
     if (fx * (dx / len) + fz * (dz / len) < -0.22) {
       modifiedRaw *= 0.7;
+      ctx.onZacBackDeflect(target.x, target.z, target.facing);
       ctx.spawnFloatingText(target.x, 2.3, target.z, 'Casco -30%', '#10b981', 0.85);
     }
   }
@@ -2128,6 +3029,10 @@ export function applyChampionAutoAttackOnHit(
 ): number {
   let aaDmg = baseAaDmg;
 
+  if (c.championId === 'raku_turtle') {
+    ctx.onZacBasicSlash(c.x, c.z, tgt.x, tgt.z);
+  }
+
   // Engenheiro Passive — Rede de Comando
   if (hasPassive(c, 'engineer')) {
     c.engMarkedTargetId = tgt.id;
@@ -2140,6 +3045,7 @@ export function applyChampionAutoAttackOnHit(
     aaDmg += 32 + c.level * 6;
     const heal = 24 + c.level * 4;
     c.hp = Math.min(c.maxHp, c.hp + heal);
+    ctx.onTaigaHuntMarkConsume(tgt.x, tgt.z, c.x, c.z);
     ctx.spawnFloatingText(c.x, 2.4, c.z, `+${heal}`, '#4ade80', 0.9);
   }
 
@@ -2159,6 +3065,7 @@ export function applyChampionAutoAttackOnHit(
       tgt.x = p.x;
       tgt.z = p.z;
     }
+    ctx.onZombieEnchantProc(c.x, c.z, tgt.x, tgt.z, c.zombieEnchant);
   }
 
   // Martins Passive — Cadência Ancestral
@@ -2219,31 +3126,35 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
   }
   if (c.engUnderAttackTimer > 0) c.engUnderAttackTimer = Math.max(0, c.engUnderAttackTimer - dt);
 
-  // Mímico Passive — Assimilação (3s proximity to another champion)
-  if (c.championId === 'mimic') {
-    const other = c.isPlayer ? ctx.enemyChamp : ctx.player;
-    if (
-      other.alive &&
-      c.passiveCooldown <= 0 &&
-      !c.mimicAssimilatedPassives.includes(other.championId) &&
-      Math.hypot(other.x - c.x, other.z - c.z) <= 6.5
-    ) {
-      const prev = c.mimicProximityProgress[other.id] ?? 0;
-      const next = prev + dt;
-      c.mimicProximityProgress[other.id] = next;
-      if (next >= 3.0) {
-        c.mimicAssimilatedPassives.push(other.championId);
-        c.passiveCooldown = 10;
-        ctx.spawnRingVFX(c.x, c.z, 2.8, 0xc084fc, 0.55);
-        ctx.spawnFloatingText(
-          c.x,
-          2.8,
-          c.z,
-          `Assimilou: ${CHAMPIONS[other.championId].passive.name}!`,
-          '#e879f9',
-          1.15
-        );
-        soundEngine.playLevelUp();
+  // Mímico Passive — Assimilação (3s proximity to another champion, max 5 passives)
+  if (c.championId === 'mimic' && c.mimicAssimilatedPassives.length < 5) {
+    for (const other of [ctx.player, ...ctx.enemyChampions]) {
+      if (
+        c.mimicAssimilatedPassives.length < 5 &&
+        other.id !== c.id &&
+        other.alive &&
+        c.passiveCooldown <= 0 &&
+        !c.mimicAssimilatedPassives.includes(other.championId) &&
+        Math.hypot(other.x - c.x, other.z - c.z) <= 6.5
+      ) {
+        const prev = c.mimicProximityProgress[other.id] ?? 0;
+        const next = prev + dt;
+        c.mimicProximityProgress[other.id] = next;
+        if (next >= 3.0) {
+          c.mimicAssimilatedPassives.push(other.championId);
+          c.passiveCooldown = 10;
+          ctx.spawnRingVFX(c.x, c.z, 2.8, 0xc084fc, 0.55);
+          ctx.spawnFloatingText(
+            c.x,
+            2.8,
+            c.z,
+            `Assimilou: ${CHAMPIONS[other.championId].passive.name}!`,
+            '#e879f9',
+            1.15
+          );
+          soundEngine.playLevelUp();
+          break;
+        }
       }
     }
   }
@@ -2257,7 +3168,6 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
       const wRank = c.abilityRanks.W;
       const ecoRange = 11.5 + wRank * 2.2;
       const scentRange = 7.5 + wRank * 1.6;
-      ctx.spawnRingVFX(c.x, c.z, ecoRange, 0x38bdf8, 0.55);
 
       ctx.sonarBlips.length = 0;
       for (const e of [...ctx.getEnemiesOf(c.team), ...ctx.getAlliesOf(c.team)]) {
@@ -2297,10 +3207,12 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
       }
 
       ctx.scentMarkers.length = 0;
-      for (const ch of [ctx.player, ctx.enemyChamp, ...ctx.engRobots]) {
+      const scentTargets: Array<{ x: number; z: number; isAlly: boolean }> = [];
+      for (const ch of [ctx.player, ...ctx.enemyChampions, ...ctx.engRobots]) {
         if (ch.id === c.id || !ch.alive) continue;
         const dist = Math.hypot(ch.x - c.x, ch.z - c.z);
         if (dist <= scentRange) {
+          scentTargets.push({ x: ch.x, z: ch.z, isAlly: ch.team === c.team });
           const angle = Math.atan2(ch.z - c.z, ch.x - c.x);
           const p = ctx.worldToScreen(
             c.x + Math.cos(angle) * Math.min(3.5, dist * 0.55),
@@ -2319,6 +3231,8 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
           }
         }
       }
+
+      ctx.onMoleSonarPulse(c.x, c.z, ecoRange, scentTargets);
     }
     for (let i = ctx.sonarBlips.length - 1; i >= 0; i--) {
       ctx.sonarBlips[i].life -= dt;
@@ -2342,11 +3256,8 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
   if (c.moleRBurrowTimer > 0) {
     c.moleRBurrowTimer -= dt;
     c.y = -0.65;
-    c.moleTrailTimer -= dt;
-    if (c.moleTrailTimer <= 0) {
-      c.moleTrailTimer = 0.22;
-      ctx.spawnRingVFX(c.x, c.z, 1.5, 0x92400e, 0.45);
-    }
+    let didEmergeVfx = false;
+    ctx.onMoleSyncBurrow(c.id, true, c.x, c.z, c.facing, !!c.moleRGrabbedId, dt);
     if (!c.moleRGrabbedId) {
       const target = ctx
         .getEnemiesOf(c.team)
@@ -2357,6 +3268,7 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
         target.suppressTimer = 2.0;
         target.suppressedById = c.id;
         target.grabbedById = c.id;
+        ctx.onMoleRCapture(target.x, target.z);
         ctx.spawnFloatingText(target.x, 2.5, target.z, 'CAPTURADO!', '#ef4444', 1.15);
       }
     } else {
@@ -2377,7 +3289,8 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
           const rank = Math.max(1, c.abilityRanks.R);
           ctx.applyDamage(grabbed, 160 + rank * 85 + c.ad * 1.1, c, { x: c.x, z: c.z }, true);
           ctx.launchAirborne(grabbed, 0.9, 4.8);
-          ctx.spawnRingVFX(c.x, c.z, 3.4, 0xef4444, 0.55);
+          ctx.onMoleREmerge(c.x, c.z, grabbed.x, grabbed.z, true);
+          didEmergeVfx = true;
           soundEngine.playKnockup();
         }
         c.moleRGrabbedId = null;
@@ -2386,6 +3299,10 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
     }
     if (c.moleRBurrowTimer <= 0) {
       c.y = 0;
+      if (!didEmergeVfx) {
+        ctx.onMoleREmerge(c.x, c.z, c.x, c.z, false);
+      }
+      ctx.onMoleSyncBurrow(c.id, false, c.x, c.z, c.facing, false, dt);
       ctx.recalculateStats(c);
     }
   }
@@ -2400,8 +3317,12 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
       c.cooldowns.Q = (CHAMPIONS.taiga.abilities.Q.cooldowns[rank - 1] ?? 6) * cdScale;
     }
   }
-  if (c.taigaWShieldActive && c.shield <= 0) {
-    detonateTaigaW(ctx, c, 'W', Math.max(1, c.abilityRanks.W));
+  if (c.taigaWShieldActive) {
+    if (c.shield <= 0) {
+      detonateTaigaW(ctx, c, 'W', Math.max(1, c.abilityRanks.W));
+    } else {
+      ctx.onTaigaSyncWShield(c.id, true, c.x, c.z, c.taigaWStoredEnergy, dt);
+    }
   }
 
   // Taiga Human E Fire Dash
@@ -2410,6 +3331,7 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
     const p = ctx.clampToWalkable(c.x + c.taigaEDir.x * 16 * dt, c.z + c.taigaEDir.z * 16 * dt, c.radius);
     c.x = p.x;
     c.z = p.z;
+    ctx.onTaigaSyncEDash(c.id, true, c.x, c.z, c.taigaEDir.x, c.taigaEDir.z, dt);
     c.taigaEFireTimer -= dt;
     if (c.taigaEFireTimer <= 0) {
       c.taigaEFireTimer = 0.12;
@@ -2451,6 +3373,7 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
     if (!tgt || !tgt.alive) {
       c.taigaRExecTimer = 0;
       c.taigaRExecTargetId = null;
+      ctx.onTaigaSyncTigerR(c.id, false, c.x, c.z, c.x, c.z);
     } else {
       const dx = tgt.x - c.x;
       const dz = tgt.z - c.z;
@@ -2461,21 +3384,25 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
         c.x = p.x;
         c.z = p.z;
       }
+      ctx.onTaigaSyncTigerR(c.id, true, c.x, c.z, tgt.x, tgt.z);
       const rank = Math.max(1, c.abilityRanks.R);
       if (c.taigaRExecHits < 3 && c.taigaRExecTimer <= 1.0 - c.taigaRExecHits * 0.28) {
         c.taigaRExecHits++;
         ctx.applyDamage(tgt, 55 + rank * 25 + c.ad * 0.55, c, { x: c.x, z: c.z }, true);
-        ctx.spawnRingVFX(tgt.x, tgt.z, 2.0, 0xbe123c, 0.25);
+        ctx.onTaigaTigerRSlash(tgt.x, tgt.z, c.taigaRExecHits);
         soundEngine.playShurikenThrow();
       }
       if (c.taigaRExecTimer <= 0) {
         const missingPct = 1 - tgt.hp / Math.max(1, tgt.maxHp);
         const biteDmg = (110 + rank * 65 + c.ad * 0.9) * (1 + missingPct * 0.85);
         ctx.applyDamage(tgt, biteDmg, c, { x: c.x, z: c.z }, true);
-        if (!tgt.alive) {
+        const executed = !tgt.alive;
+        if (executed) {
           c.hp = Math.min(c.maxHp, c.hp + c.maxHp * 0.18);
           ctx.spawnFloatingText(c.x, 2.8, c.z, 'EXECUÇÃO!', '#4ade80', 1.2);
         }
+        ctx.onTaigaTigerRBite(tgt.x, tgt.z, c.x, c.z, executed);
+        ctx.onTaigaSyncTigerR(c.id, false, c.x, c.z, tgt.x, tgt.z);
         c.taigaRExecTargetId = null;
       }
     }
@@ -2486,12 +3413,13 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
     c.passiveCooldown = 75;
     c.zombieMountTimer = 6.0;
     ctx.recalculateStats(c);
-    ctx.spawnRingVFX(c.x, c.z, 3.0, 0x38bdf8, 0.55);
+    ctx.onZombiePassiveMount(c.x, c.z);
     ctx.spawnFloatingText(c.x, 2.7, c.z, 'ÚLTIMA INVESTIDA!', '#38bdf8', 1.2);
     soundEngine.playLevelUp();
   }
   if (c.zombieMountTimer > 0) {
     c.zombieMountTimer -= dt;
+    ctx.onZombieSyncPassiveMount(c.id, c.zombieMountTimer > 0, c.x, c.y, c.z, isMoving, dt);
     if (c.zombieMountTimer <= 0) {
       c.zombieMountTimer = 0;
       ctx.recalculateStats(c);
@@ -2499,6 +3427,15 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
   }
   if (c.zombieEnchantTimer > 0) {
     c.zombieEnchantTimer -= dt;
+    ctx.onZombieSyncEnchantAura(
+      c.id,
+      c.zombieEnchantTimer > 0 && c.zombieEnchant !== 'none',
+      c.x,
+      c.y,
+      c.z,
+      c.zombieEnchant,
+      dt
+    );
     if (c.zombieEnchantTimer <= 0) {
       c.zombieEnchant = 'none';
       ctx.recalculateStats(c);
@@ -2509,11 +3446,14 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
     const p = ctx.clampToWalkable(c.x + c.zombieWDir.x * 16 * dt, c.z + c.zombieWDir.z * 16 * dt, c.radius);
     c.x = p.x;
     c.z = p.z;
+    const activeEnchant: ArcaneEnchant = c.zombieEnchantTimer > 0 ? c.zombieEnchant : 'none';
+    ctx.onZombieSyncWLanceDash(c.id, c.zombieWDashTimer > 0, c.x, c.z, c.zombieWDir.x, c.zombieWDir.z, activeEnchant);
     const rank = Math.max(1, c.abilityRanks.W);
     for (const e of ctx.getEnemiesOf(c.team)) {
       if (!c.zombieWHitIds.has(e.id) && e.kind !== 'nexus' && Math.hypot(e.x - c.x, e.z - c.z) <= 2.3) {
         c.zombieWHitIds.add(e.id);
         ctx.applyDamage(e, 95 + rank * 42 + c.ad * 0.9, c, { x: c.x, z: c.z }, true);
+        ctx.onZombieWLanceImpact(e.x, e.z, c.zombieWDir.x, c.zombieWDir.z, activeEnchant);
       }
     }
   }
@@ -2524,12 +3464,18 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
       const m = c.zombieHordeMeshes.pop();
       if (m) ctx.scene.remove(m);
     }
+    const hordePositions: Array<{ x: number; z: number }> = [];
     c.zombieHordeMeshes.forEach((zm, idx) => {
       const a = ctx.matchTime * 2.2 + (idx * Math.PI * 2) / Math.max(1, c.zombieHordeMeshes.length);
-      zm.position.set(c.x + Math.cos(a) * 1.9, 0, c.z + Math.sin(a) * 1.9);
+      const hx = c.x + Math.cos(a) * 1.9;
+      const hz = c.z + Math.sin(a) * 1.9;
+      zm.position.set(hx, 0, hz);
       zm.rotation.y = a + Math.PI / 2;
+      hordePositions.push({ x: hx, z: hz });
     });
-    if (c.zombieUltTimer <= 0 || c.zombieHordeMeshes.length <= 0) {
+    const stillActive = c.zombieUltTimer > 0 && c.zombieHordeMeshes.length > 0;
+    ctx.onZombieSyncRLegion(c.id, stillActive, c.x, c.y, c.z, hordePositions, dt);
+    if (!stillActive) {
       c.zombieUltTimer = 0;
       for (const m of c.zombieHordeMeshes) ctx.scene.remove(m);
       c.zombieHordeMeshes = [];
@@ -2577,6 +3523,7 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
           e.slowAmount = 0.35;
         }
       }
+      triggerChampionAnim(c, 'overhead_slam', 0.4);
       ctx.spawnRingVFX(c.x, c.z, 3.3, 0xf87171, 0.45);
       soundEngine.playKnockup();
     }
@@ -2628,7 +3575,7 @@ export function updateChampionKitTick(ctx: EngineKitContext, c: ChampionUnit, dt
         const rank = Math.max(1, c.abilityRanks.R);
         for (const e of ctx.getEnemiesOf(c.team)) {
           if (e.kind !== 'nexus' && Math.hypot(e.x - tgt.x, e.z - tgt.z) <= 3.8) {
-            ctx.applyDamage(e, 110 + rank * 55 + c.ad * 0.85, c, { x: c.x, z: c.z }, true);
+            ctx.applyDamage(e, 110 + rank * 55 + c.ad * 0.85, c, { x: c.x, z: c.z }, true, true);
           }
         }
         ctx.spawnRingVFX(tgt.x, tgt.z, 3.8, 0x991b1b, 0.55);
@@ -2726,6 +3673,7 @@ export function updateEngineerUnitsAndZones(ctx: EngineKitContext, dt: number) {
       continue;
     }
 
+    ctx.onEngSyncStructureAura(s.id, s.x, s.z, s.structureType, s.upgraded, s.hijackTimer > 0, dt);
     const owner = ctx.findEntityById(s.ownerId) as ChampionUnit | null;
     if (s.structureType === 'factory') {
       s.spawnTimer -= dt;
@@ -2787,10 +3735,12 @@ export function updateEngineerUnitsAndZones(ctx: EngineKitContext, dt: number) {
       if (r.supportHealTimer <= 0) {
         r.supportHealTimer = 2.0;
         const allies = ctx.getAlliesOf(r.team).filter((a) => a.id !== r.id && Math.hypot(a.x - r.x, a.z - r.z) <= 5.5);
+        const healedTargets: Array<{ x: number; z: number }> = [];
         for (const a of allies.slice(0, 2)) {
           a.hp = Math.min(a.maxHp, a.hp + 26);
+          healedTargets.push({ x: a.x, z: a.z });
         }
-        ctx.spawnRingVFX(r.x, r.z, 2.2, 0x22c55e, 0.35);
+        ctx.onEngSupportHeal(r.x, r.z, healedTargets);
       }
     }
 
@@ -2888,6 +3838,7 @@ export function updateEngineerUnitsAndZones(ctx: EngineKitContext, dt: number) {
     }
     a.mesh.position.set(a.x, a.y, a.z);
     a.mesh.rotation.y = a.facing;
+    ctx.onEngSyncAutomatonAura(a.id, a.x, a.z, a.hasFactoryTrait, a.hasTurretTrait, dt);
 
     if (a.hasFactoryTrait) {
       a.spawnTimer -= dt;
@@ -2933,6 +3884,7 @@ export function updateEngineerUnitsAndZones(ctx: EngineKitContext, dt: number) {
           airborneOriginY: 0,
           qKnockupImmunityTimer: 0,
           stunTimer: 0,
+          rootTimer: 0,
           suppressTimer: 0,
           suppressedById: null,
           grabbedById: null,
@@ -2945,6 +3897,14 @@ export function updateEngineerUnitsAndZones(ctx: EngineKitContext, dt: number) {
           slowAmount: 0,
           bleeds: [],
           huntMarkTimer: 0,
+          drowsyTimer: 0,
+          drowsySourceId: null,
+          drowsyCastTag: null,
+          sleepTimer: 0,
+          sleepImmunityTimer: 0,
+          mrShredTimer: 0,
+          mrShredAmount: 0,
+          magicResist: 18,
           mesh: rMesh,
           hitFlashTimer: 0,
         });
@@ -3064,6 +4024,7 @@ export function updateEngineerUnitsAndZones(ctx: EngineKitContext, dt: number) {
         }
       }
     } else if (z.kind === 'fire_trail') {
+      ctx.onTaigaSyncFireTrail(z.id, z.x, z.z, z.radius, dt);
       z.tickTimer -= dt;
       if (z.tickTimer <= 0) {
         z.tickTimer = 0.4;
@@ -3074,6 +4035,26 @@ export function updateEngineerUnitsAndZones(ctx: EngineKitContext, dt: number) {
           }
         }
       }
+    } else if (z.kind === 'dream_garden') {
+      const empowered = owner ? hasActiveArianaDream(ctx, owner) : !!z.empowered;
+      z.empowered = empowered;
+      ctx.onArianaSyncQGarden(z.id, z.x, z.z, z.radius, empowered, dt);
+      z.tickTimer -= dt;
+      if (z.tickTimer <= 0) {
+        z.tickTimer = 0.75;
+        const rank = owner ? Math.max(1, owner.abilityRanks.Q) : 1;
+        const baseTick = 26 + rank * 12 + (owner?.level ?? 1) * 3;
+        const dmg = empowered ? baseTick * 1.42 : baseTick;
+        const shred = empowered ? 22 + rank * 7 : 14 + rank * 4;
+        for (const e of ctx.getEnemiesOf(z.team)) {
+          if (e.kind !== 'nexus' && Math.hypot(e.x - z.x, e.z - z.z) <= z.radius + e.radius * 0.35) {
+            e.mrShredAmount = Math.max(e.mrShredAmount, shred);
+            e.mrShredTimer = 2.0; // lingers briefly after leaving
+            ctx.applyDamage(e, dmg, owner, { x: z.x, z: z.z }, true, false, true);
+            if (owner) applyArianaDrowsy(ctx, owner, e, z.id, true);
+          }
+        }
+      }
     }
 
     if (z.lifeRemaining <= 0) {
@@ -3081,9 +4062,50 @@ export function updateEngineerUnitsAndZones(ctx: EngineKitContext, dt: number) {
       ctx.sandZones.splice(i, 1);
     }
   }
+
+  // Ariana Dream Dimensions (R - 10s)
+  for (let i = ctx.dreamDimensions.length - 1; i >= 0; i--) {
+    const d = ctx.dreamDimensions[i];
+    d.lifeRemaining -= dt;
+    ctx.onArianaSyncDreamDimension(d.id, d.x, d.z, d.radius, Math.max(0, d.lifeRemaining), dt);
+    if (d.lifeRemaining <= 0) {
+      ctx.dreamDimensions.splice(i, 1);
+      const owner = ctx.findEntityById(d.ownerId) as ChampionUnit | null;
+      if (owner && owner.arianaRZoneId === d.id) owner.arianaRZoneId = null;
+      for (const ch of [ctx.player, ...ctx.enemyChampions]) {
+        if (ch.alive) ctx.recalculateStats(ch);
+      }
+    }
+  }
 }
 
 // ==================== MESH ANIMATION FOR ALL 10 CHAMPIONS ====================
+
+function resetAuxBones(rig: BaseBipedRig): void {
+  setBonePose(rig.hips, 0, 0, 0);
+  setBonePose(rig.spine1, 0, 0, 0);
+  setBonePose(rig.spine2, 0, 0, 0);
+  setBonePose(rig.head, 0, 0, 0);
+  setBonePose(rig.leftShoulder, 0, 0, 0);
+  setBonePose(rig.rightShoulder, 0, 0, 0);
+}
+
+export interface DevAnimOverride {
+  active: boolean;
+  action: string;
+  loop: boolean;
+  speed: number;
+  paused: boolean;
+  progress: number;
+  time: number;
+}
+
+export interface DevForceForms {
+  taigaForm: 'auto' | 'human' | 'tiger';
+  rakuShell: 'auto' | 'normal' | 'shell';
+  zombieWeapon: 'auto' | ZombieWeapon;
+  zombieMount: 'auto' | 'mounted' | 'foot';
+}
 
 export function animateChampionRig(
   c: ChampionUnit,
@@ -3094,77 +4116,333 @@ export function animateChampionRig(
   c.mesh.position.set(c.x, c.y, c.z);
   c.mesh.rotation.y = c.facing;
 
-  if (c.championId === 'iron_golem') {
-    const rig = c.mesh.userData.rig as GolemRig;
-    rig.shieldAura.visible = c.shield > 0;
-    if (rig.shieldAura.visible) rig.shieldAura.rotation.y += dt * 1.4;
-    rig.qGlowRings.forEach((r) => (r.visible = c.golemQTimer > 0));
-    if (c.golemWTimer > 0) {
-      rig.torso.rotation.y += dt * 24;
-      rig.leftArm.rotation.z = -1.2;
-      rig.rightArm.rotation.z = 1.2;
-    } else {
-      rig.torso.rotation.y = THREE.MathUtils.damp(rig.torso.rotation.y, 0, 12, dt);
-      if (c.golemRAnimTimer > 0) {
-        rig.leftArm.rotation.x = -2.4;
-        rig.rightArm.rotation.x = -2.4;
-      } else {
-        animateStandardWalk(rig, c, dt, isMoving, t, 10);
+  const animState = getChampionAnimState(c);
+  if (animState.timer > 0) {
+    animState.timer = Math.max(0, animState.timer - dt);
+  }
+
+  let effectiveMoving = isMoving;
+  let effectiveTime = t;
+  const devAnim = c.mesh.userData.devAnimOverride as DevAnimOverride | undefined;
+  if (devAnim?.active) {
+    if (!devAnim.paused) {
+      const rate = Math.max(0.1, devAnim.speed);
+      devAnim.time += dt * rate;
+      if (devAnim.action !== 'idle' && devAnim.action !== 'walk' && devAnim.action !== 'run') {
+        const previewDur =
+          devAnim.action === 'golem_q_flex'
+            ? 0.56
+            : devAnim.action === 'golem_e_stomp'
+            ? 0.85
+            : devAnim.action === 'golem_hit_react'
+            ? 0.28
+            : 1 / 1.4;
+        devAnim.progress += (dt * rate) / previewDur;
+        if (devAnim.progress >= 1) {
+          if (devAnim.loop) {
+            devAnim.progress = devAnim.progress % 1;
+          } else {
+            devAnim.progress = 1;
+            devAnim.paused = true;
+          }
+        }
       }
     }
+    effectiveTime = devAnim.time;
+    if (devAnim.action === 'idle') {
+      effectiveMoving = false;
+      animState.action = 'none';
+      animState.timer = 0;
+    } else if (devAnim.action === 'walk' || devAnim.action === 'run') {
+      effectiveMoving = true;
+      animState.action = 'none';
+      animState.timer = 0;
+    } else {
+      effectiveMoving = false;
+      animState.action = devAnim.action as ChampionAnimAction;
+      animState.duration = 1.0;
+      animState.timer = Math.max(0.001, Math.min(0.999, 1 - devAnim.progress));
+    }
+  }
+
+  const devForms = c.mesh.userData.devForceForms as DevForceForms | undefined;
+
+  if (c.championId === 'iron_golem') {
+    const rig = c.mesh.userData.rig as GolemRig;
+    rig.shieldAura.visible = c.shield > 0 && c.golemETimer <= 0;
+    if (rig.shieldAura.visible) rig.shieldAura.rotation.y += dt * 1.4;
+
+    let spinYaw = (c.mesh.userData.spineSpinYaw as number) || 0;
+    const isPreviewing = Boolean(devAnim?.active);
+    const previewGolemW = Boolean(isPreviewing && devAnim?.action === 'golem_w_spin');
+    const previewGolemR = Boolean(isPreviewing && devAnim?.action === 'golem_r_slam');
+    const previewGolemQ = Boolean(isPreviewing && devAnim?.action === 'golem_q_flex');
+    const previewGolemE = Boolean(isPreviewing && devAnim?.action === 'golem_e_stomp');
+    const previewGolemHit = Boolean(isPreviewing && devAnim?.action === 'golem_hit_react');
+
+    const hasCombatAnim =
+      !previewGolemHit &&
+      ((animState.timer > 0 && animState.action !== 'none' && animState.action !== 'golem_hit_react') ||
+        c.attackWindup > 0);
+    const hasQAnim =
+      previewGolemQ ||
+      (c.golemQAnimTimer > 0 && c.attackWindup <= 0 && (!effectiveMoving || c.golemQAnimTimer > 0.16));
+    const hasEAnim =
+      previewGolemE ||
+      (c.golemEAnimTimer > 0 && c.attackWindup <= 0 && (!effectiveMoving || c.golemEAnimTimer > 0.26));
+
+    // Strict 3-tier Animation Priority State Machine:
+    // Priority 1 (Highest): Player actions (W, R, Q, E, Airborne/Jump, Basic Attack/Skill, Run, Walk)
+    // Priority 2 (Middle): Damage-taken reaction (ONLY when NO Priority 1 action is active)
+    // Priority 3 (Lowest): Idle (ONLY when NO Priority 1 or Priority 2 animation is active)
+    let priorityState: 'action' | 'damage' | 'idle' = 'idle';
+    let isWSpin = false;
+
+    if (c.golemWTimer > 0 || previewGolemW) {
+      priorityState = 'action';
+      isWSpin = true;
+      if (!isPreviewing) c.golemHitTimer = 0;
+      if (!rig.bodyGroup.userData.devEdited) rig.bodyGroup.position.y = 0;
+      spinYaw = previewGolemW ? devAnim!.time * 24 : spinYaw + dt * 24;
+      c.mesh.userData.spineSpinYaw = spinYaw;
+      resetAuxBones(rig);
+      setBonePose(rig.spine, 0.15, spinYaw, 0);
+      setBonePose(rig.leftArm, 0, 0, -0.18);
+      setBonePose(rig.rightArm, 0, 0, 0.18);
+      setBonePose(rig.leftForeArm, 0, -0.15, 0);
+      setBonePose(rig.rightForeArm, 0, 0.15, 0);
+      setBonePose(rig.leftUpLeg, -0.22, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.22, 0, 0);
+      setBonePose(rig.leftLeg, 0.28, 0, 0);
+      setBonePose(rig.rightLeg, 0.28, 0, 0);
+    } else {
+      spinYaw = THREE.MathUtils.damp(spinYaw, 0, 12, dt);
+      c.mesh.userData.spineSpinYaw = spinYaw;
+
+      if (c.golemRAnimTimer > 0 || previewGolemR) {
+        priorityState = 'action';
+        if (!isPreviewing) c.golemHitTimer = 0;
+        if (!rig.bodyGroup.userData.devEdited) rig.bodyGroup.position.y = 0;
+        const rp = previewGolemR ? devAnim!.progress : 1 - Math.min(1, c.golemRAnimTimer / 0.5);
+        const slamAngle =
+          rp < 0.45
+            ? THREE.MathUtils.lerp(-2.55, -2.65, rp / 0.45)
+            : THREE.MathUtils.lerp(-2.65, 0.15, (rp - 0.45) / 0.55);
+        const torsoPitch = rp < 0.45 ? -0.22 : THREE.MathUtils.lerp(-0.22, 0.45, (rp - 0.45) / 0.55);
+        resetAuxBones(rig);
+        setBonePose(rig.spine, torsoPitch, spinYaw, 0);
+        setBonePose(rig.spine1, torsoPitch * 0.5, 0, 0);
+        setBonePose(rig.spine2, torsoPitch * 0.4, 0, 0);
+        setBonePose(rig.leftArm, slamAngle, 0, -1.05);
+        setBonePose(rig.rightArm, slamAngle, 0, 1.05);
+        setBonePose(rig.leftForeArm, 0, -0.25, 0);
+        setBonePose(rig.rightForeArm, 0, 0.25, 0);
+        setBonePose(rig.leftUpLeg, -0.25, 0, 0);
+        setBonePose(rig.rightUpLeg, 0.25, 0, 0);
+        setBonePose(rig.leftLeg, 0.4, 0, 0);
+        setBonePose(rig.rightLeg, 0.3, 0, 0);
+      } else if (hasQAnim) {
+        priorityState = 'action';
+        if (!isPreviewing) c.golemHitTimer = 0;
+        const qp = previewGolemQ ? devAnim!.progress : THREE.MathUtils.clamp(1 - c.golemQAnimTimer / 0.56, 0, 1);
+        animateGolemQFlex(rig, qp, spinYaw);
+      } else if (hasEAnim) {
+        priorityState = 'action';
+        if (!isPreviewing) c.golemHitTimer = 0;
+        const ep = previewGolemE ? devAnim!.progress : THREE.MathUtils.clamp(1 - c.golemEAnimTimer / 0.85, 0, 1);
+        animateGolemEStomp(rig, ep, spinYaw);
+      } else if (c.airborneTimer > 0 && !isPreviewing) {
+        priorityState = 'action';
+        c.golemHitTimer = 0;
+        animateGolemAirborne(rig, spinYaw);
+      } else if (hasCombatAnim) {
+        priorityState = 'action';
+        if (!isPreviewing) c.golemHitTimer = 0;
+        if (!rig.bodyGroup.userData.devEdited) rig.bodyGroup.position.y = 0;
+        animateStandardWalk(rig, c, animState, dt, effectiveMoving, effectiveTime, 10, spinYaw);
+      } else if (effectiveMoving) {
+        priorityState = 'action';
+        if (!isPreviewing) c.golemHitTimer = 0;
+        const forceRun = Boolean(isPreviewing && devAnim?.action === 'run');
+        const forceWalk = Boolean(isPreviewing && devAnim?.action === 'walk');
+        const isRunning = forceRun ? true : forceWalk ? false : c.golemETimer > 0 || c.moveSpeed >= 7.0;
+        if (isRunning) {
+          animateGolemRun(rig, c, effectiveTime, spinYaw, forceRun);
+        } else {
+          if (!rig.bodyGroup.userData.devEdited) rig.bodyGroup.position.y = 0;
+          setBonePose(rig.hips, 0, 0, 0);
+          animateStandardWalk(rig, c, animState, dt, true, effectiveTime, 10, spinYaw);
+        }
+      } else if (previewGolemHit || (c.golemHitTimer > 0 && !isPreviewing)) {
+        // Priority 2: Damage reaction (only plays when no Priority-1 action is active)
+        priorityState = 'damage';
+        const hitProgress = previewGolemHit
+          ? devAnim!.progress
+          : THREE.MathUtils.clamp(1 - c.golemHitTimer / Math.max(0.08, c.golemHitDuration || 0.28), 0, 1);
+        animateGolemHitReact(
+          rig,
+          hitProgress,
+          previewGolemHit ? 0 : c.golemHitDirX,
+          previewGolemHit ? 1 : c.golemHitDirZ,
+          spinYaw
+        );
+      } else {
+        // Priority 3: Idle (only plays when neither Priority-1 nor Priority-2 is active)
+        priorityState = 'idle';
+        animateGolemIdle(rig, effectiveTime, spinYaw);
+      }
+    }
+
+    c.golemAnimPriorityState = priorityState;
+    applyGolemSmoothBlending(rig, c, dt, priorityState, isWSpin);
     return;
   }
 
   if (c.championId === 'raku_turtle') {
     const rig = c.mesh.userData.rig as RakuRig;
-    if (c.rakuInShell) {
+    const inShell = devForms?.rakuShell === 'shell' ? true : devForms?.rakuShell === 'normal' ? false : c.rakuInShell;
+    if (inShell) {
       rig.bodyGroup.visible = false;
       rig.retractedShell.visible = true;
       rig.retractedShell.rotation.y += dt * 18;
       return;
     }
+    const previewRakuE = Boolean(devAnim?.active && devAnim.action === 'raku_e_spin');
+    const previewRakuBackflip = Boolean(devAnim?.active && devAnim.action === 'raku_backflip');
     rig.bodyGroup.visible = true;
     rig.retractedShell.visible = false;
-    rig.backShuriken.visible = c.rakuETimer <= 0 && !c.rakuRidingR;
-    rig.frontSpinShuriken.visible = c.rakuETimer > 0;
+    rig.backShuriken.visible = c.rakuETimer <= 0 && !previewRakuE && !c.rakuRidingR;
+    rig.frontSpinShuriken.visible = c.rakuETimer > 0 || previewRakuE;
     if (rig.frontSpinShuriken.visible) rig.frontSpinShuriken.rotation.x += dt * 18;
-    rig.bodyGroup.rotation.x = c.rakuBackflipTimer > 0
+    rig.bodyGroup.rotation.x = previewRakuBackflip
+      ? -devAnim!.progress * Math.PI * 2
+      : c.rakuBackflipTimer > 0
       ? -c.rakuBackflipTimer * 14
       : THREE.MathUtils.damp(rig.bodyGroup.rotation.x, 0, 14, dt);
     if (c.rakuAnimSlashTimer > 0) {
-      rig.rightArm.rotation.x = -1.6;
-      rig.leftArm.rotation.x = -0.8;
+      const sp = 1 - Math.min(1, c.rakuAnimSlashTimer / 0.22);
+      resetAuxBones(rig);
+      setBonePose(rig.spine, 0.2, THREE.MathUtils.lerp(-0.45, 0.55, sp), 0);
+      setBonePose(rig.rightArm, -1.55, THREE.MathUtils.lerp(-0.8, 0.9, sp), 1.12);
+      setBonePose(rig.leftArm, -0.95, 0, -1.12);
+      setBonePose(rig.rightForeArm, 0, 0.45, 0);
+      setBonePose(rig.leftForeArm, 0, -0.28, 0);
+      setBonePose(rig.leftUpLeg, -0.25, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.25, 0, 0);
+      setBonePose(rig.leftLeg, 0.3, 0, 0);
+      setBonePose(rig.rightLeg, 0.2, 0, 0);
+    } else if (c.rakuETimer > 0 || previewRakuE) {
+      resetAuxBones(rig);
+      setBonePose(rig.spine, 0.16, Math.sin(effectiveTime * 16) * 0.22, 0);
+      setBonePose(rig.leftArm, -1.25, -0.4, -1.05);
+      setBonePose(rig.rightArm, -1.25, 0.4, 1.05);
+      setBonePose(rig.leftForeArm, 0, -0.45, 0);
+      setBonePose(rig.rightForeArm, 0, 0.45, 0);
+      const legSwing = effectiveMoving ? Math.sin(effectiveTime * 14) * 0.58 : 0.2;
+      setBonePose(rig.leftUpLeg, -legSwing, 0, 0);
+      setBonePose(rig.rightUpLeg, legSwing, 0, 0);
+      setBonePose(rig.leftLeg, Math.max(0.15, legSwing * 0.5), 0, 0);
+      setBonePose(rig.rightLeg, Math.max(0.15, -legSwing * 0.5), 0, 0);
     } else {
-      animateStandardWalk(rig, c, dt, isMoving && !c.rakuRidingR, t, 13);
+      animateStandardWalk(rig, c, animState, dt, effectiveMoving && !c.rakuRidingR, effectiveTime, 13);
     }
     return;
   }
 
   if (c.championId === 'taiga') {
     const rig = c.mesh.userData.rig as TaigaRig;
-    rig.humanGroup.visible = !c.taigaTigerForm;
-    rig.tigerGroup.visible = c.taigaTigerForm;
-    rig.shieldOrb.visible = c.taigaWShieldActive || c.shield > 0;
-    if (!c.taigaTigerForm) {
-      animateStandardWalk(rig, c, dt, isMoving, t, 12);
+    const isTiger = devForms?.taigaForm === 'tiger' ? true : devForms?.taigaForm === 'human' ? false : c.taigaTigerForm;
+    rig.humanGroup.visible = !isTiger;
+    rig.tigerGroup.visible = isTiger;
+    rig.shieldOrb.visible = !c.taigaWShieldActive && c.shield > 0;
+    if (!isTiger) {
+      animateStandardWalk(rig, c, animState, dt, effectiveMoving, effectiveTime, 12);
     } else {
-      rig.tigerLegs.forEach((leg, i) => {
-        leg.rotation.x = isMoving ? Math.sin(t * 14 + (i % 2 === 0 ? 0 : Math.PI)) * 0.65 : 0;
-      });
+      if (animState.timer > 0 && animState.action !== 'none') {
+        const p = THREE.MathUtils.clamp(1 - animState.timer / animState.duration, 0, 1);
+        const pounce = Math.sin(p * Math.PI);
+        const side = animState.action === 'attack_melee_2' ? -1 : 1;
+        rig.tigerGroup.position.set(0, pounce * 0.38, pounce * 0.42);
+        rig.tigerGroup.rotation.x = animState.action === 'overhead_slam' ? -0.35 * pounce : 0.28 * pounce;
+        rig.tigerGroup.rotation.y = side * 0.32 * pounce;
+        rig.tigerLegs.forEach((leg, i) => {
+          leg.rotation.x = i < 2 ? -0.85 * pounce : 0.65 * pounce;
+        });
+      } else if (c.attackWindup > 0) {
+        const wp = THREE.MathUtils.clamp(1 - c.attackWindup / 0.16, 0, 1);
+        rig.tigerGroup.position.set(0, -0.08 * wp, -0.18 * wp);
+        rig.tigerGroup.rotation.x = -0.18 * wp;
+        rig.tigerGroup.rotation.y = 0;
+        rig.tigerLegs.forEach((leg) => {
+          leg.rotation.x = 0.25 * wp;
+        });
+      } else {
+        rig.tigerGroup.position.set(0, 0, 0);
+        rig.tigerGroup.rotation.set(0, 0, 0);
+        rig.tigerLegs.forEach((leg, i) => {
+          leg.rotation.x = effectiveMoving ? Math.sin(effectiveTime * 14 + (i % 2 === 0 ? 0 : Math.PI)) * 0.65 : 0;
+        });
+      }
     }
     return;
   }
 
   if (c.championId === 'zombie_king') {
     const rig = c.mesh.userData.rig as ZombieKingRig;
-    rig.swordMesh.visible = c.zombieWeapon === 'sword';
-    rig.tridentMesh.visible = c.zombieWeapon === 'trident';
-    rig.lanceMesh.visible = c.zombieWeapon === 'lance';
-    rig.mountGroup.visible = c.zombieMountTimer > 0;
-    rig.enchantGlow.visible = c.zombieEnchantTimer > 0 && c.zombieEnchant !== 'none';
-    const scale = c.zombieMountTimer > 0 ? 0.84 : c.zombieUltTimer > 0 ? 1.15 : 1.0;
+    const weapon = devForms?.zombieWeapon && devForms.zombieWeapon !== 'auto' ? devForms.zombieWeapon : c.zombieWeapon;
+    const mounted =
+      devForms?.zombieMount === 'mounted'
+        ? true
+        : devForms?.zombieMount === 'foot'
+        ? false
+        : c.zombieMountTimer > 0;
+    rig.swordMesh.visible = weapon === 'sword';
+    rig.tridentMesh.visible = weapon === 'trident';
+    rig.lanceMesh.visible = weapon === 'lance';
+    rig.mountGroup.visible = mounted;
+    if (!rig.bodyGroup.userData.devEdited) {
+      rig.bodyGroup.position.y = mounted ? 0.56 : 0;
+    }
+
+    const enchantActive = c.zombieEnchantTimer > 0 && c.zombieEnchant !== 'none';
+    rig.enchantGlow.visible = enchantActive;
+    if (enchantActive && rig.enchantGlow.material instanceof THREE.MeshBasicMaterial) {
+      const glowHex =
+        c.zombieEnchant === 'flame'
+          ? 0xf97316
+          : c.zombieEnchant === 'frost'
+          ? 0x38bdf8
+          : c.zombieEnchant === 'repel'
+          ? 0xa855f7
+          : 0xe2e8f0;
+      rig.enchantGlow.material.color.setHex(glowHex);
+    }
+
+    const scale = mounted ? 0.86 : c.zombieUltTimer > 0 ? 1.15 : 1.0;
     c.mesh.scale.set(scale, scale, scale);
-    animateStandardWalk(rig, c, dt, isMoving, t, 11);
+
+    const previewZombieW = Boolean(devAnim?.active && devAnim.action === 'zombie_w_dash');
+    if (c.zombieWDashTimer > 0 || previewZombieW) {
+      resetAuxBones(rig);
+      setBonePose(rig.spine, 0.28, -0.35, 0);
+      setBonePose(rig.spine2, 0.14, 0, 0);
+      setBonePose(rig.rightArm, -1.55, 0, 1.12);
+      setBonePose(rig.rightForeArm, 0, 0.14, 0);
+      setBonePose(rig.leftArm, 0.35, 0, -1.18);
+      setBonePose(rig.leftForeArm, 0, -0.32, 0);
+      setBonePose(rig.leftUpLeg, 0.32, 0, 0);
+      setBonePose(rig.rightUpLeg, -0.35, 0, 0);
+      setBonePose(rig.leftLeg, 0.2, 0, 0);
+      setBonePose(rig.rightLeg, 0.5, 0, 0);
+    } else if (mounted) {
+      animateStandardWalk(rig, c, animState, dt, false, effectiveTime, 11);
+      setBonePose(rig.leftUpLeg, -0.65, 0, -0.2);
+      setBonePose(rig.rightUpLeg, -0.65, 0, 0.2);
+      setBonePose(rig.leftLeg, 0.75, 0, 0);
+      setBonePose(rig.rightLeg, 0.75, 0, 0);
+    } else {
+      animateStandardWalk(rig, c, animState, dt, effectiveMoving, effectiveTime, 11);
+    }
     return;
   }
 
@@ -3175,62 +4453,760 @@ export function animateChampionRig(
     rig.sandShieldOrbit.children.forEach((ch, idx) => {
       ch.visible = idx < c.monkSandCharges;
     });
-    animateStandardWalk(rig, c, dt, isMoving, t, 11);
+    animateStandardWalk(rig, c, animState, dt, effectiveMoving, effectiveTime, 11);
     return;
   }
 
   if (c.championId === 'martins') {
     const rig = c.mesh.userData.rig as MartinsRig;
     rig.guardAura.visible = c.martinsWGuardTimer > 0;
-    rig.rodaRing.visible = c.martinsRSpinTimer > 0;
-    if (c.martinsRSpinTimer > 0) {
-      rig.torso.rotation.y += dt * 18;
+    const previewMartinsR = Boolean(devAnim?.active && devAnim.action === 'martins_r_spin');
+    rig.rodaRing.visible = c.martinsRSpinTimer > 0 || previewMartinsR;
+    let spinYaw = (c.mesh.userData.spineSpinYaw as number) || 0;
+    if (c.martinsRSpinTimer > 0 || previewMartinsR) {
+      spinYaw = previewMartinsR ? devAnim!.time * 18 : spinYaw + dt * 18;
+      c.mesh.userData.spineSpinYaw = spinYaw;
+      resetAuxBones(rig);
+      setBonePose(rig.spine, 0.12, spinYaw, 0);
+      setBonePose(rig.leftArm, -0.2, 0, -0.25);
+      setBonePose(rig.rightArm, -0.2, 0, 0.25);
+      setBonePose(rig.leftForeArm, 0, -0.2, 0);
+      setBonePose(rig.rightForeArm, 0, 0.2, 0);
+      setBonePose(rig.leftUpLeg, -0.32, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.32, 0, 0);
+      setBonePose(rig.leftLeg, 0.35, 0, 0);
+      setBonePose(rig.rightLeg, 0.35, 0, 0);
       rig.rodaRing.rotation.z += dt * 3;
     } else {
-      rig.torso.rotation.y = THREE.MathUtils.damp(rig.torso.rotation.y, 0, 12, dt);
-      animateStandardWalk(rig, c, dt, isMoving, t, 13);
+      spinYaw = THREE.MathUtils.damp(spinYaw, 0, 12, dt);
+      c.mesh.userData.spineSpinYaw = spinYaw;
+      animateStandardWalk(rig, c, animState, dt, effectiveMoving, effectiveTime, 13, spinYaw);
     }
     return;
   }
 
-  // Standard bipeds: engineer, mole, mimic, berserk
-  const rig = c.mesh.userData.rig as GolemRig | undefined;
-  if (rig) {
-    animateStandardWalk(rig, c, dt, isMoving, t, 11.5);
+  if (c.championId === 'ariana') {
+    const rig = c.mesh.userData.rig as ArianaRig;
+    if (!rig.dreamOrb.userData.devEdited) {
+      rig.dreamOrb.position.set(
+        -0.55,
+        1.58 + Math.sin(effectiveTime * 3.1) * 0.1,
+        0.25 + Math.cos(effectiveTime * 2.2) * 0.06
+      );
+    }
+    rig.dreamOrb.rotation.y += dt * 1.9;
+    rig.dreamOrb.rotation.x += dt * 1.1;
+    rig.dreamHalo.rotation.z += dt * 1.2;
+    rig.dreamHalo.rotation.x = Math.sin(effectiveTime * 2.0) * 0.25;
+    animateStandardWalk(rig, c, animState, dt, effectiveMoving, effectiveTime, 11);
+    return;
+  }
+
+  // Berserk special continuous states (Q leap / W grab / R channel slam)
+  const rig = c.mesh.userData.rig as BaseBipedRig | undefined;
+  if (!rig) return;
+
+  if (c.championId === 'berserk') {
+    const previewBerserkQ = Boolean(devAnim?.active && devAnim.action === 'berserk_q_leap');
+    const previewBerserkR = Boolean(devAnim?.active && devAnim.action === 'berserk_r_slam');
+    if (c.berserkQLeapTimer > 0 || previewBerserkQ) {
+      const qp = previewBerserkQ ? devAnim!.progress : 1 - Math.max(0, c.berserkQLeapTimer) / 0.42;
+      const slam = qp < 0.65 ? -2.45 : THREE.MathUtils.lerp(-2.45, 0.1, (qp - 0.65) / 0.35);
+      resetAuxBones(rig);
+      setBonePose(rig.spine, qp < 0.65 ? -0.2 : 0.35, 0, 0);
+      setBonePose(rig.leftArm, slam, 0, -1.0);
+      setBonePose(rig.rightArm, slam, 0, 1.0);
+      setBonePose(rig.leftForeArm, 0, -0.35, 0);
+      setBonePose(rig.rightForeArm, 0, 0.35, 0);
+      setBonePose(rig.leftUpLeg, -0.5, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.35, 0, 0);
+      setBonePose(rig.leftLeg, 0.7, 0, 0);
+      setBonePose(rig.rightLeg, 0.45, 0, 0);
+      return;
+    }
+    if (c.berserkRChannelTimer > 0 || previewBerserkR) {
+      const swing = Math.sin((previewBerserkR ? devAnim!.time : c.berserkRChannelTimer) * 16);
+      resetAuxBones(rig);
+      setBonePose(rig.spine, 0.25, swing * 0.65, 0);
+      setBonePose(rig.spine2, 0.15, swing * 0.35, 0);
+      setBonePose(rig.leftArm, -1.65 + swing * 0.45, 0, -0.95);
+      setBonePose(rig.rightArm, -1.65 - swing * 0.45, 0, 0.95);
+      setBonePose(rig.leftForeArm, 0, -0.5, 0);
+      setBonePose(rig.rightForeArm, 0, 0.5, 0);
+      setBonePose(rig.leftUpLeg, -0.35, 0, -0.15);
+      setBonePose(rig.rightUpLeg, -0.35, 0, 0.15);
+      setBonePose(rig.leftLeg, 0.55, 0, 0);
+      setBonePose(rig.rightLeg, 0.55, 0, 0);
+      return;
+    }
+    if (c.berserkGrabbedTargetId) {
+      animateStandardWalk(rig, c, animState, dt, isMoving, t, 11.5);
+      setBonePose(rig.leftArm, -1.35, 0.25, -0.95);
+      setBonePose(rig.rightArm, -1.35, -0.25, 0.95);
+      setBonePose(rig.leftForeArm, 0, -0.55, 0);
+      setBonePose(rig.rightForeArm, 0, 0.55, 0);
+      return;
+    }
+  }
+
+  animateStandardWalk(rig, c, animState, dt, effectiveMoving, effectiveTime, 11.5);
+}
+
+function animateGolemIdle(rig: GolemRig, t: number, spineYawOffset = 0) {
+  const breath = Math.sin(t * 1.9);
+  const breath2 = Math.sin(t * 3.8 + 0.6);
+  const sway = Math.sin(t * 0.95);
+  const headScan = Math.sin(t * 0.65);
+  const ventCycle = Math.pow(Math.max(0, Math.sin(t * 0.72)), 8);
+
+  if (!rig.bodyGroup.userData.devEdited) {
+    rig.bodyGroup.position.y = -0.05 - breath * 0.014 - ventCycle * 0.018;
+  }
+
+  setBonePose(rig.hips, 0.04 + breath * 0.015, 0.12 + sway * 0.05, sway * 0.032);
+  setBonePose(rig.spine, 0.14 - breath * 0.035 - ventCycle * 0.05, spineYawOffset - 0.08 - sway * 0.04, -sway * 0.02);
+  setBonePose(rig.spine1, 0.07 - breath * 0.025 - ventCycle * 0.04, -0.04, 0);
+  setBonePose(rig.spine2, 0.05 - breath * 0.02 + breath2 * 0.01, 0, 0);
+  setBonePose(rig.head, -0.18 + breath * 0.03 + ventCycle * 0.04, headScan * 0.13, -sway * 0.02);
+
+  const shrug = 0.05 + breath * 0.04 + ventCycle * 0.08;
+  setBonePose(rig.leftShoulder, 0, -0.06, shrug);
+  setBonePose(rig.rightShoulder, 0, 0.06, -shrug);
+
+  setBonePose(rig.leftArm, -0.24 + breath * 0.055 + ventCycle * 0.08, -0.12, -0.94 + breath * 0.03);
+  setBonePose(rig.rightArm, -0.32 + breath * 0.055 + ventCycle * 0.08, 0.12, 0.94 - breath * 0.03);
+  setBonePose(rig.leftForeArm, 0, -0.68 - breath * 0.07 - ventCycle * 0.1, 0);
+  setBonePose(rig.rightForeArm, 0, 0.76 + breath * 0.07 + ventCycle * 0.1, 0);
+
+  setBonePose(rig.leftUpLeg, -0.20 - sway * 0.03, 0.06, 0.09);
+  setBonePose(rig.rightUpLeg, -0.14 + sway * 0.03, -0.06, -0.09);
+  setBonePose(rig.leftLeg, 0.30 + breath * 0.02, 0, 0);
+  setBonePose(rig.rightLeg, 0.22 + breath * 0.02, 0, 0);
+}
+
+function animateGolemRun(
+  rig: GolemRig,
+  c: ChampionUnit,
+  t: number,
+  spineYawOffset = 0,
+  previewActive = false
+) {
+  const runFreq = previewActive ? 12.2 : Math.max(11.0, Math.min(16.5, c.moveSpeed * 1.55));
+  const phase = t * runFreq;
+  const swing = Math.sin(phase);
+  const strideCos = Math.cos(phase);
+  const bounce = Math.abs(Math.sin(phase));
+
+  if (!rig.bodyGroup.userData.devEdited) {
+    rig.bodyGroup.position.y = bounce * 0.13 - 0.075;
+  }
+
+  setBonePose(rig.hips, 0.14 + bounce * 0.05, -swing * 0.22, swing * 0.075);
+  setBonePose(rig.spine, 0.32 + bounce * 0.06, spineYawOffset + swing * 0.26, -swing * 0.05);
+  setBonePose(rig.spine1, 0.12 + bounce * 0.03, swing * 0.14, 0);
+  setBonePose(rig.spine2, 0.08, swing * 0.1, 0);
+  setBonePose(rig.head, -0.34 - bounce * 0.04, -swing * 0.18, 0);
+
+  setBonePose(rig.leftShoulder, 0, swing * 0.2, 0.05);
+  setBonePose(rig.rightShoulder, 0, -swing * 0.2, -0.05);
+
+  setBonePose(rig.leftArm, -0.28 + swing * 0.96, -swing * 0.16, -0.95);
+  setBonePose(rig.rightArm, -0.28 - swing * 0.96, swing * 0.16, 0.95);
+  setBonePose(rig.leftForeArm, 0, -1.06 - Math.max(0, -swing) * 0.36, 0);
+  setBonePose(rig.rightForeArm, 0, 1.06 + Math.max(0, swing) * 0.36, 0);
+
+  const leftThigh = swing > 0 ? swing * 0.72 : swing * 0.96;
+  const rightThigh = -swing > 0 ? -swing * 0.72 : -swing * 0.96;
+  const leftKnee = 0.24 + Math.max(0, swing) * 0.45 + Math.max(0, -strideCos) * 0.85;
+  const rightKnee = 0.24 + Math.max(0, -swing) * 0.45 + Math.max(0, strideCos) * 0.85;
+
+  setBonePose(rig.leftUpLeg, leftThigh, 0, 0.07);
+  setBonePose(rig.rightUpLeg, rightThigh, 0, -0.07);
+  setBonePose(rig.leftLeg, leftKnee, 0, 0);
+  setBonePose(rig.rightLeg, rightKnee, 0, 0);
+}
+
+/**
+ * Q — Impacto Suspensor (0.56s):
+ * 1. Flexes & contracts both arms expressively
+ * 2. Elevates shoulders in anticipation
+ * 3. Rapidly drops body (knee + trunk flexion)
+ * 4. Peak surge (p ~ 0.44) drives hands forward to ignite hand-anchored Q spheres
+ * 5. Snaps smoothly back to idle stance
+ */
+function animateGolemQFlex(rig: GolemRig, p: number, spineYawOffset = 0) {
+  const prep = THREE.MathUtils.smoothstep(p, 0.0, 0.28);
+  const crouchIn = THREE.MathUtils.smoothstep(p, 0.22, 0.44);
+  const rec = THREE.MathUtils.smoothstep(p, 0.56, 1.0);
+  const activeMix = 1 - rec;
+
+  // Anticipation pulse (peaks ~0.28) then explosive surge (peaks ~0.46)
+  const flexBell = Math.sin(THREE.MathUtils.clamp(p / 0.56, 0, 1) * Math.PI);
+  const surge = THREE.MathUtils.smoothstep(p, 0.30, 0.48) * activeMix;
+  const crouch = crouchIn * activeMix;
+
+  if (!rig.bodyGroup.userData.devEdited) {
+    rig.bodyGroup.position.y = -0.05 - crouch * 0.21;
+  }
+
+  const shoulderShrug = (0.05 + prep * 0.26 * (1 - rec * 0.85)) * activeMix + 0.05 * rec;
+  setBonePose(rig.leftShoulder, 0, -0.08 * prep + 0.22 * surge, shoulderShrug);
+  setBonePose(rig.rightShoulder, 0, 0.08 * prep - 0.22 * surge, -shoulderShrug);
+
+  const hipsX = THREE.MathUtils.lerp(0.04, 0.14, crouch);
+  const hipsY = THREE.MathUtils.lerp(0.12, 0.0, flexBell);
+  setBonePose(rig.hips, hipsX, hipsY, 0);
+
+  const spineX = THREE.MathUtils.lerp(0.14 - 0.09 * prep, 0.38, crouch);
+  setBonePose(rig.spine, spineX, spineYawOffset - 0.08 * rec, 0);
+  setBonePose(rig.spine1, THREE.MathUtils.lerp(0.07, 0.16, crouch), -0.04 * rec, 0);
+  setBonePose(rig.spine2, THREE.MathUtils.lerp(0.05, 0.12, crouch), 0, 0);
+  setBonePose(rig.head, THREE.MathUtils.lerp(-0.18, -0.32, crouch), 0, 0);
+
+  // Arms contract tightly up/back during anticipation, then drive fists forward at peak
+  const armBaseX = THREE.MathUtils.lerp(-0.24, 0.18, prep * (1 - surge));
+  const leftArmX = THREE.MathUtils.lerp(armBaseX, -1.16, surge) * activeMix - 0.24 * rec;
+  const rightArmX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(-0.32, 0.18, prep * (1 - surge)), -1.16, surge) * activeMix - 0.32 * rec;
+  const armYaw = THREE.MathUtils.lerp(0.18 * prep, 0.14 * surge, surge);
+  const armZ = THREE.MathUtils.lerp(0.94, 0.78, flexBell);
+
+  setBonePose(rig.leftArm, leftArmX, -0.12 - armYaw, -armZ);
+  setBonePose(rig.rightArm, rightArmX, 0.12 + armYaw, armZ);
+
+  const foreCurl = THREE.MathUtils.lerp(0.68, 1.84, prep) - 0.72 * surge;
+  setBonePose(rig.leftForeArm, 0, -THREE.MathUtils.lerp(foreCurl, 0.68, rec), 0);
+  setBonePose(rig.rightForeArm, 0, THREE.MathUtils.lerp(foreCurl, 0.76, rec), 0);
+
+  // Deep reactive knee bend on crouch
+  const thighX = THREE.MathUtils.lerp(-0.18, -0.52, crouch);
+  const kneeX = THREE.MathUtils.lerp(0.28, 0.88, crouch);
+  setBonePose(rig.leftUpLeg, THREE.MathUtils.lerp(thighX, -0.20, rec), 0.06 * rec, 0.09);
+  setBonePose(rig.rightUpLeg, THREE.MathUtils.lerp(thighX, -0.14, rec), -0.06 * rec, -0.09);
+  setBonePose(rig.leftLeg, THREE.MathUtils.lerp(kneeX, 0.30, rec), 0, 0);
+  setBonePose(rig.rightLeg, THREE.MathUtils.lerp(kneeX, 0.22, rec), 0, 0);
+}
+
+/**
+ * E — Sobrecarga Metálica (0.85s):
+ * 1. Crosses both arms cleanly in front of chest forming an X
+ * 2. Tilts torso laterally while lifting right leg for impact preparation
+ * 3. Slams foot onto ground with heavy weight transfer (contact at p = 0.50)
+ * 4. Uncrosses arms and smoothly stabilizes posture back to idle
+ */
+function animateGolemEStomp(rig: GolemRig, p: number, spineYawOffset = 0) {
+  const crossIn = THREE.MathUtils.smoothstep(p, 0.0, 0.24);
+  const uncross = THREE.MathUtils.smoothstep(p, 0.56, 0.90);
+  const xHold = crossIn * (1 - uncross);
+
+  const liftLeg = THREE.MathUtils.smoothstep(p, 0.14, 0.38) * (1 - THREE.MathUtils.smoothstep(p, 0.40, 0.50));
+  const stompHit = THREE.MathUtils.smoothstep(p, 0.44, 0.52) * (1 - THREE.MathUtils.smoothstep(p, 0.66, 1.0));
+  const flingOpen = Math.sin(THREE.MathUtils.clamp((p - 0.52) / 0.34, 0, 1) * Math.PI);
+  const rec = THREE.MathUtils.smoothstep(p, 0.68, 1.0);
+
+  if (!rig.bodyGroup.userData.devEdited) {
+    rig.bodyGroup.position.y = -0.05 + liftLeg * 0.06 - stompHit * 0.18;
+  }
+
+  // Lateral lean accompanying lifted leg, then forceful downward weight transfer at stomp
+  const latTilt = liftLeg * 0.16 - stompHit * 0.05;
+  setBonePose(rig.hips, THREE.MathUtils.lerp(0.04, 0.16, stompHit), 0.12 * (1 - xHold) + rec * 0.12, latTilt);
+  setBonePose(
+    rig.spine,
+    THREE.MathUtils.lerp(0.14 - liftLeg * 0.06, 0.34, stompHit),
+    spineYawOffset - 0.08 * rec,
+    latTilt * 0.85
+  );
+  setBonePose(rig.spine1, THREE.MathUtils.lerp(0.07, 0.15, stompHit), -0.04 * rec, latTilt * 0.35);
+  setBonePose(rig.spine2, THREE.MathUtils.lerp(0.05, 0.10, stompHit), 0, 0);
+  setBonePose(rig.head, THREE.MathUtils.lerp(-0.18, -0.26, stompHit), 0, -latTilt * 0.75);
+
+  const shrug = 0.05 + xHold * 0.16 + flingOpen * 0.12;
+  setBonePose(rig.leftShoulder, 0, xHold * 0.18 - flingOpen * 0.15, shrug);
+  setBonePose(rig.rightShoulder, 0, -xHold * 0.18 + flingOpen * 0.15, -shrug);
+
+  // Arms: Idle -> Distinct X across chest -> Powerfully uncross outward -> Idle
+  const idleArmLX = -0.24;
+  const idleArmRX = -0.32;
+  const crossArmLX = -0.92;
+  const crossArmRX = -1.04; // Right arm slightly forward of left so crossed forearms never clip
+  const openArmX = -0.48;
+
+  const armLX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(idleArmLX, openArmX, flingOpen), crossArmLX, xHold);
+  const armRX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(idleArmRX, openArmX, flingOpen), crossArmRX, xHold);
+  const armLY = THREE.MathUtils.lerp(-0.12 + flingOpen * 0.25, -0.45, xHold);
+  const armRY = THREE.MathUtils.lerp(0.12 - flingOpen * 0.25, 0.45, xHold);
+  const armZ = THREE.MathUtils.lerp(0.94 - flingOpen * 0.26, 0.85, xHold);
+
+  setBonePose(rig.leftArm, armLX, armLY, -armZ);
+  setBonePose(rig.rightArm, armRX, armRY, armZ);
+
+  const foreLY = THREE.MathUtils.lerp(-0.68 + flingOpen * 0.28, -1.94, xHold);
+  const foreRY = THREE.MathUtils.lerp(0.76 - flingOpen * 0.28, 1.94, xHold);
+  const foreLZ = THREE.MathUtils.lerp(0, -0.35, xHold);
+  const foreRZ = THREE.MathUtils.lerp(0, 0.35, xHold);
+  setBonePose(rig.leftForeArm, 0, foreLY, foreLZ);
+  setBonePose(rig.rightForeArm, 0, foreRY, foreRZ);
+
+  // Legs: Left plant bends smoothly to absorb weight; Right leg lifts high then stomps hard
+  const leftUpX = THREE.MathUtils.lerp(-0.20, -0.34, stompHit);
+  const leftKnee = THREE.MathUtils.lerp(0.30 + liftLeg * 0.16, 0.62, stompHit);
+  setBonePose(rig.leftUpLeg, leftUpX, 0.06 * rec, 0.09 + liftLeg * 0.06);
+  setBonePose(rig.leftLeg, leftKnee, 0, 0);
+
+  const rightUpX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(-0.14, -0.28, stompHit), -1.18, liftLeg);
+  const rightKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.22, 0.54, stompHit), 1.32, liftLeg);
+  setBonePose(rig.rightUpLeg, rightUpX, -0.06 * rec, -0.09 - liftLeg * 0.06);
+  setBonePose(rig.rightLeg, rightKnee, 0, 0);
+}
+
+/**
+ * Heavy metallic hit-reaction (0.28s):
+ * - Crisp impact onset followed by weighty damped recovery
+ * - Grounded trunk recoil away from hit direction, defensive shoulder hunch, tight arm brace
+ * - Slight knee absorption with planted feet (zero horizontal displacement)
+ */
+function animateGolemHitReact(
+  rig: GolemRig,
+  p: number,
+  dirX = 0,
+  dirZ = 1,
+  spineYawOffset = 0
+) {
+  const attackIn = THREE.MathUtils.smoothstep(p, 0.0, 0.22);
+  const dampOut = 1 - THREE.MathUtils.smoothstep(p, 0.20, 1.0);
+  const impact = attackIn * dampOut;
+
+  const clampedDirZ = THREE.MathUtils.clamp(dirZ, -1, 1);
+  const clampedDirX = THREE.MathUtils.clamp(dirX, -1, 1);
+
+  if (!rig.bodyGroup.userData.devEdited) {
+    rig.bodyGroup.position.y = -0.05 - 0.055 * impact;
+  }
+
+  // Trunk & hips absorb the impact weight without artificial root displacement
+  const recoilPitch = -0.22 * clampedDirZ * impact;
+  const twistYaw = -0.15 * clampedDirX * impact;
+  const latRoll = 0.08 * clampedDirX * impact;
+
+  setBonePose(
+    rig.hips,
+    0.04 + 0.05 * impact,
+    0.12 - 0.06 * clampedDirX * impact,
+    0.03 * clampedDirX * impact
+  );
+  setBonePose(
+    rig.spine,
+    0.14 + recoilPitch,
+    spineYawOffset - 0.08 + twistYaw,
+    latRoll
+  );
+  setBonePose(rig.spine1, 0.07 + recoilPitch * 0.45, -0.04 + twistYaw * 0.4, latRoll * 0.3);
+  setBonePose(rig.spine2, 0.05 + recoilPitch * 0.25, twistYaw * 0.25, 0);
+  // Chin tucks briefly to shield head on metallic impact
+  setBonePose(rig.head, -0.18 + 0.18 * impact, -twistYaw * 0.45, -latRoll * 0.55);
+
+  // Heavy shoulder hunch & slight asymmetry
+  const shrug = 0.05 + 0.22 * impact;
+  setBonePose(rig.leftShoulder, 0, -0.06 - 0.1 * clampedDirX * impact, shrug);
+  setBonePose(rig.rightShoulder, 0, 0.06 - 0.1 * clampedDirX * impact, -shrug);
+
+  // Arms tighten slightly inward into a heavy guard brace
+  setBonePose(
+    rig.leftArm,
+    -0.24 - 0.28 * impact + 0.08 * clampedDirX * impact,
+    -0.12 - 0.14 * impact,
+    -0.94 + 0.08 * impact
+  );
+  setBonePose(
+    rig.rightArm,
+    -0.32 - 0.28 * impact - 0.08 * clampedDirX * impact,
+    0.12 + 0.14 * impact,
+    0.94 - 0.08 * impact
+  );
+  setBonePose(rig.leftForeArm, 0, -0.68 - 0.42 * impact, 0);
+  setBonePose(rig.rightForeArm, 0, 0.76 + 0.42 * impact, 0);
+
+  // Planted heavy stance: knees bend slightly to absorb the shock
+  setBonePose(rig.leftUpLeg, -0.20 - 0.11 * impact, 0.06, 0.09);
+  setBonePose(rig.rightUpLeg, -0.14 - 0.11 * impact, -0.06, -0.09);
+  setBonePose(rig.leftLeg, 0.30 + 0.18 * impact, 0, 0);
+  setBonePose(rig.rightLeg, 0.22 + 0.18 * impact, 0, 0);
+}
+
+/**
+ * Airborne / Jump pose (Priority 1): prevails immediately over damage reaction & idle.
+ */
+function animateGolemAirborne(rig: GolemRig, spineYawOffset = 0) {
+  if (!rig.bodyGroup.userData.devEdited) {
+    rig.bodyGroup.position.y = 0;
+  }
+  setBonePose(rig.hips, 0.08, 0, 0);
+  setBonePose(rig.spine, 0.18, spineYawOffset, 0);
+  setBonePose(rig.spine1, 0.08, 0, 0);
+  setBonePose(rig.spine2, 0.06, 0, 0);
+  setBonePose(rig.head, -0.22, 0, 0);
+
+  setBonePose(rig.leftShoulder, 0, 0, 0.14);
+  setBonePose(rig.rightShoulder, 0, 0, -0.14);
+
+  setBonePose(rig.leftArm, -0.72, -0.25, -0.78);
+  setBonePose(rig.rightArm, -0.72, 0.25, 0.78);
+  setBonePose(rig.leftForeArm, 0, -0.82, 0);
+  setBonePose(rig.rightForeArm, 0, 0.82, 0);
+
+  setBonePose(rig.leftUpLeg, -0.55, 0, 0.12);
+  setBonePose(rig.rightUpLeg, -0.38, 0, -0.12);
+  setBonePose(rig.leftLeg, 0.85, 0, 0);
+  setBonePose(rig.rightLeg, 0.62, 0, 0);
+}
+
+interface GolemBlendCache {
+  quats: THREE.Quaternion[];
+  bodyY: number;
+  initialized: boolean;
+}
+
+function getGolemRigBones(rig: GolemRig): Array<BonePoseBinding | null> {
+  return [
+    rig.hips,
+    rig.spine,
+    rig.spine1,
+    rig.spine2,
+    rig.head,
+    rig.leftShoulder,
+    rig.leftArm,
+    rig.leftForeArm,
+    rig.rightShoulder,
+    rig.rightArm,
+    rig.rightForeArm,
+    rig.leftUpLeg,
+    rig.leftLeg,
+    rig.rightUpLeg,
+    rig.rightLeg,
+  ];
+}
+
+/**
+ * Smooth quaternion animation blending for Iron Golem transitions
+ * (e.g., cancelling hit-react immediately into walk/run/skill or settling back to idle).
+ */
+function applyGolemSmoothBlending(
+  rig: GolemRig,
+  c: ChampionUnit,
+  dt: number,
+  priorityState: 'action' | 'damage' | 'idle',
+  isWSpin: boolean
+): void {
+  const bones = getGolemRigBones(rig);
+  let cache = c.mesh.userData.golemBlendCache as GolemBlendCache | undefined;
+  if (!cache || cache.quats.length !== bones.length) {
+    cache = {
+      quats: bones.map((b) => (b ? b.bone.quaternion.clone() : new THREE.Quaternion())),
+      bodyY: rig.bodyGroup.position.y,
+      initialized: false,
+    };
+    c.mesh.userData.golemBlendCache = cache;
+  }
+
+  if (!cache.initialized || dt <= 0) {
+    for (let i = 0; i < bones.length; i++) {
+      const b = bones[i];
+      if (b) cache.quats[i].copy(b.bone.quaternion);
+    }
+    cache.bodyY = rig.bodyGroup.position.y;
+    cache.initialized = true;
+    return;
+  }
+
+  const blendRate = priorityState === 'action' ? 24 : priorityState === 'damage' ? 26 : 14;
+  const alpha = 1 - Math.exp(-blendRate * dt);
+
+  for (let i = 0; i < bones.length; i++) {
+    const b = bones[i];
+    if (!b) continue;
+    // Skip slerp on spinning spine during W whirlwind so rapid yaw never flips shortest-path
+    if (isWSpin && b === rig.spine) {
+      cache.quats[i].copy(b.bone.quaternion);
+      continue;
+    }
+    cache.quats[i].slerp(b.bone.quaternion, alpha);
+    b.bone.quaternion.copy(cache.quats[i]);
+  }
+
+  if (!rig.bodyGroup.userData.devEdited) {
+    cache.bodyY = THREE.MathUtils.lerp(cache.bodyY, rig.bodyGroup.position.y, alpha);
+    rig.bodyGroup.position.y = cache.bodyY;
+  } else {
+    cache.bodyY = rig.bodyGroup.position.y;
   }
 }
 
 function animateStandardWalk(
-  rig: {
-    leftLeg: THREE.Group;
-    rightLeg: THREE.Group;
-    leftArm: THREE.Group;
-    rightArm: THREE.Group;
-  },
+  rig: BaseBipedRig,
   c: ChampionUnit,
-  dt: number,
+  animState: ChampionAnimState,
+  _dt: number,
   isMoving: boolean,
   t: number,
-  freq: number
+  freq: number,
+  spineYawOffset = 0
 ) {
-  if (c.attackCooldown > (1 / Math.max(0.4, c.attackSpeed)) * 0.65) {
-    rig.rightArm.rotation.x = -1.4;
-    rig.leftArm.rotation.x = 0.25;
-  } else if (isMoving) {
+  // 1. Active Action Animation (Basic Attacks & Ability Casts)
+  if (animState.timer > 0 && animState.action !== 'none') {
+    const p = THREE.MathUtils.clamp(1 - animState.timer / animState.duration, 0, 1);
+    const snap = Math.sin(Math.min(1, p * 1.45) * (Math.PI * 0.5));
+    const recover = 1 - THREE.MathUtils.smoothstep(p, 0.55, 1.0);
+    const act = animState.action;
+    resetAuxBones(rig);
+
+    if (act === 'attack_melee_1') {
+      const rPitch = THREE.MathUtils.lerp(-2.25, -0.25, snap);
+      const rYaw = THREE.MathUtils.lerp(-0.72, 1.08, snap);
+      const twist = THREE.MathUtils.lerp(-0.55, 0.58, snap) * recover;
+      setBonePose(rig.spine, 0.3 * Math.sin(p * Math.PI), spineYawOffset + twist, 0);
+      setBonePose(rig.spine1, 0.14 * Math.sin(p * Math.PI), twist * 0.45, 0);
+      setBonePose(rig.spine2, 0.12 * Math.sin(p * Math.PI), twist * 0.35, 0);
+      setBonePose(rig.head, -0.14, -twist * 0.4, 0);
+      setBonePose(rig.rightShoulder, 0, -0.32 * snap, 0);
+      setBonePose(rig.rightArm, rPitch, rYaw, 1.05);
+      setBonePose(rig.rightForeArm, 0, THREE.MathUtils.lerp(0.85, 0.15, snap), 0);
+      setBonePose(rig.leftArm, 0.45 * recover, 0, -1.18);
+      setBonePose(rig.leftForeArm, 0, -0.45, 0);
+      setBonePose(rig.leftUpLeg, -0.42 * recover, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.36 * recover, 0, 0);
+      setBonePose(rig.leftLeg, 0.48 * recover, 0, 0);
+      setBonePose(rig.rightLeg, 0.24 * recover, 0, 0);
+      return;
+    }
+
+    if (act === 'attack_melee_2') {
+      const lPitch = THREE.MathUtils.lerp(-2.15, -0.22, snap);
+      const lYaw = THREE.MathUtils.lerp(0.68, -1.05, snap);
+      const twist = THREE.MathUtils.lerp(0.55, -0.56, snap) * recover;
+      setBonePose(rig.spine, 0.3 * Math.sin(p * Math.PI), spineYawOffset + twist, 0);
+      setBonePose(rig.spine1, 0.14 * Math.sin(p * Math.PI), twist * 0.45, 0);
+      setBonePose(rig.spine2, 0.12 * Math.sin(p * Math.PI), twist * 0.35, 0);
+      setBonePose(rig.head, -0.14, -twist * 0.4, 0);
+      setBonePose(rig.leftShoulder, 0, 0.32 * snap, 0);
+      setBonePose(rig.leftArm, lPitch, lYaw, -1.05);
+      setBonePose(rig.leftForeArm, 0, THREE.MathUtils.lerp(-0.82, -0.15, snap), 0);
+      setBonePose(rig.rightArm, 0.42 * recover, 0, 1.18);
+      setBonePose(rig.rightForeArm, 0, 0.45, 0);
+      setBonePose(rig.leftUpLeg, 0.36 * recover, 0, 0);
+      setBonePose(rig.rightUpLeg, -0.42 * recover, 0, 0);
+      setBonePose(rig.leftLeg, 0.24 * recover, 0, 0);
+      setBonePose(rig.rightLeg, 0.48 * recover, 0, 0);
+      return;
+    }
+
+    if (act === 'attack_ranged') {
+      const kick = Math.sin(p * Math.PI);
+      const twist = THREE.MathUtils.lerp(-0.42, 0.35, snap) * recover;
+      setBonePose(rig.spine, 0.18 * kick, spineYawOffset + twist, 0);
+      setBonePose(rig.spine2, 0.1 * kick, twist * 0.4, 0);
+      setBonePose(rig.head, -0.1 * kick, -twist * 0.3, 0);
+      setBonePose(rig.rightShoulder, 0, 0.28 * recover, 0);
+      setBonePose(rig.rightArm, THREE.MathUtils.lerp(-2.05, -1.18, snap), THREE.MathUtils.lerp(-0.3, 0.25, snap), 1.08);
+      setBonePose(rig.rightForeArm, 0, THREE.MathUtils.lerp(0.65, 0.12, snap), 0);
+      setBonePose(rig.leftArm, 0.32 * recover, 0, -1.15);
+      setBonePose(rig.leftForeArm, 0, -0.38, 0);
+      setBonePose(rig.leftUpLeg, -0.32 * recover, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.28 * recover, 0, 0);
+      setBonePose(rig.leftLeg, 0.34 * recover, 0, 0);
+      setBonePose(rig.rightLeg, 0.18 * recover, 0, 0);
+      return;
+    }
+
+    if (act === 'slash_heavy') {
+      const sweep = THREE.MathUtils.lerp(-1.35, 1.35, snap);
+      setBonePose(rig.spine, 0.24 * Math.sin(p * Math.PI), spineYawOffset + sweep * 0.55 * recover, 0);
+      setBonePose(rig.spine1, 0.12 * recover, sweep * 0.3, 0);
+      setBonePose(rig.spine2, 0.1 * recover, sweep * 0.25, 0);
+      setBonePose(rig.head, -0.12, -sweep * 0.35 * recover, 0);
+      setBonePose(rig.rightArm, -1.32, sweep * 0.9, 1.05);
+      setBonePose(rig.rightForeArm, 0, 0.22, 0);
+      setBonePose(rig.leftArm, -1.1, sweep * 0.65, -1.05);
+      setBonePose(rig.leftForeArm, 0, -0.35, 0);
+      setBonePose(rig.leftUpLeg, -0.4 * recover, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.35 * recover, 0, 0);
+      setBonePose(rig.leftLeg, 0.5 * recover, 0, 0);
+      setBonePose(rig.rightLeg, 0.3 * recover, 0, 0);
+      return;
+    }
+
+    if (act === 'overhead_slam') {
+      const raisePhase = Math.min(1, p / 0.35);
+      const downPhase = p < 0.35 ? 0 : Math.min(1, (p - 0.35) / 0.35);
+      const armPitch = p < 0.35
+        ? THREE.MathUtils.lerp(-1.2, -2.65, raisePhase)
+        : THREE.MathUtils.lerp(-2.65, 0.18, downPhase);
+      const torsoPitch = p < 0.35
+        ? THREE.MathUtils.lerp(0, -0.26, raisePhase)
+        : THREE.MathUtils.lerp(-0.26, 0.48, downPhase) * recover;
+      setBonePose(rig.spine, torsoPitch, spineYawOffset, 0);
+      setBonePose(rig.spine1, torsoPitch * 0.5, 0, 0);
+      setBonePose(rig.spine2, torsoPitch * 0.4, 0, 0);
+      setBonePose(rig.head, -torsoPitch * 0.6, 0, 0);
+      setBonePose(rig.leftArm, armPitch, 0, -1.08);
+      setBonePose(rig.rightArm, armPitch, 0, 1.08);
+      setBonePose(rig.leftForeArm, 0, -0.32, 0);
+      setBonePose(rig.rightForeArm, 0, 0.32, 0);
+      setBonePose(rig.leftUpLeg, -0.45 * downPhase * recover, 0, 0);
+      setBonePose(rig.rightUpLeg, -0.25 * downPhase * recover, 0, 0);
+      setBonePose(rig.leftLeg, 0.72 * downPhase * recover, 0, 0);
+      setBonePose(rig.rightLeg, 0.52 * downPhase * recover, 0, 0);
+      return;
+    }
+
+    if (act === 'throw_cast') {
+      const armPitch = THREE.MathUtils.lerp(-2.35, -0.35, snap);
+      const twist = THREE.MathUtils.lerp(-0.55, 0.55, snap) * recover;
+      setBonePose(rig.spine, 0.18 * Math.sin(p * Math.PI), spineYawOffset + twist, 0);
+      setBonePose(rig.spine2, 0.1, twist * 0.4, 0);
+      setBonePose(rig.head, -0.05, -twist * 0.4, 0);
+      setBonePose(rig.rightArm, armPitch, THREE.MathUtils.lerp(-0.35, 0.55, snap), 1.02);
+      setBonePose(rig.rightForeArm, 0, THREE.MathUtils.lerp(0.85, 0.1, snap), 0);
+      setBonePose(rig.leftArm, 0.35 * recover, 0, -1.18);
+      setBonePose(rig.leftForeArm, 0, -0.35, 0);
+      setBonePose(rig.leftUpLeg, -0.38 * recover, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.32 * recover, 0, 0);
+      setBonePose(rig.leftLeg, 0.45 * recover, 0, 0);
+      setBonePose(rig.rightLeg, 0.15 * recover, 0, 0);
+      return;
+    }
+
+    if (act === 'thrust_lunge') {
+      const thrust = Math.sin(Math.min(1, p * 1.2) * Math.PI);
+      setBonePose(rig.spine, 0.36 * recover, spineYawOffset - 0.32 * recover, 0);
+      setBonePose(rig.spine1, 0.15 * recover, 0, 0);
+      setBonePose(rig.spine2, 0.12 * recover, -0.15 * recover, 0);
+      setBonePose(rig.head, -0.25 * recover, 0.25 * recover, 0);
+      setBonePose(rig.rightShoulder, 0, 0.28 * thrust, 0);
+      setBonePose(rig.rightArm, THREE.MathUtils.lerp(-1.1, -1.65, thrust), 0, 1.12);
+      setBonePose(rig.rightForeArm, 0, 0.08, 0);
+      setBonePose(rig.leftArm, 0.42 * recover, 0, -1.12);
+      setBonePose(rig.leftForeArm, 0, -0.45, 0);
+      setBonePose(rig.leftUpLeg, -0.62 * recover, 0, 0);
+      setBonePose(rig.leftLeg, 0.72 * recover, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.46 * recover, 0, 0);
+      setBonePose(rig.rightLeg, 0.15 * recover, 0, 0);
+      return;
+    }
+
+    if (act === 'spell_summon') {
+      const lift = Math.sin(p * Math.PI);
+      setBonePose(rig.spine, -0.18 * lift, spineYawOffset, 0);
+      setBonePose(rig.spine2, -0.12 * lift, 0, 0);
+      setBonePose(rig.head, -0.24 * lift, 0, 0);
+      setBonePose(rig.leftArm, -2.25 * lift - 0.2 * (1 - lift), -0.35 * lift, -0.92);
+      setBonePose(rig.rightArm, -2.25 * lift - 0.2 * (1 - lift), 0.35 * lift, 0.92);
+      setBonePose(rig.leftForeArm, 0, -0.45, 0);
+      setBonePose(rig.rightForeArm, 0, 0.45, 0);
+      setBonePose(rig.leftUpLeg, -0.15 * lift, 0, 0);
+      setBonePose(rig.rightUpLeg, 0.15 * lift, 0, 0);
+      setBonePose(rig.leftLeg, 0.22 * lift, 0, 0);
+      setBonePose(rig.rightLeg, 0.22 * lift, 0, 0);
+      return;
+    }
+
+    if (act === 'guard_brace') {
+      const brace = Math.sin(Math.min(1, p * 1.1) * Math.PI * 0.5) * recover;
+      setBonePose(rig.spine, 0.22 * brace, spineYawOffset, 0);
+      setBonePose(rig.head, -0.12 * brace, 0, 0);
+      setBonePose(rig.leftArm, -0.88 * brace, 0.35 * brace, -1.05);
+      setBonePose(rig.leftForeArm, 0, -1.18 * brace - 0.28, 0);
+      setBonePose(rig.rightArm, -0.88 * brace, -0.35 * brace, 1.05);
+      setBonePose(rig.rightForeArm, 0, 1.18 * brace + 0.28, 0);
+      setBonePose(rig.leftUpLeg, -0.38 * brace, 0, -0.14);
+      setBonePose(rig.rightUpLeg, -0.38 * brace, 0, 0.14);
+      setBonePose(rig.leftLeg, 0.58 * brace, 0, 0);
+      setBonePose(rig.rightLeg, 0.58 * brace, 0, 0);
+      return;
+    }
+
+    if (act === 'kick_combo') {
+      const kick = Math.sin(p * Math.PI);
+      setBonePose(rig.spine, -0.28 * kick, spineYawOffset - 0.45 * kick, -0.18 * kick);
+      setBonePose(rig.head, 0.15 * kick, 0.35 * kick, 0);
+      setBonePose(rig.leftArm, -0.95 * kick, 0, -1.05);
+      setBonePose(rig.leftForeArm, 0, -0.9, 0);
+      setBonePose(rig.rightArm, -0.95 * kick, 0, 1.05);
+      setBonePose(rig.rightForeArm, 0, 0.9, 0);
+      setBonePose(rig.rightUpLeg, -1.58 * kick, 0, 0.25 * kick);
+      setBonePose(rig.rightLeg, 0.25 * kick, 0, 0);
+      setBonePose(rig.leftUpLeg, -0.15 * kick, 0, 0);
+      setBonePose(rig.leftLeg, 0.28 * kick, 0, 0);
+      return;
+    }
+  }
+
+  // 2. Basic Attack Windup Pose (before strike releases)
+  if (c.attackWindup > 0) {
+    const wp = THREE.MathUtils.clamp(1 - c.attackWindup / 0.16, 0, 1);
+    const isRanged = c.attackRange > 3.6;
+    resetAuxBones(rig);
+    if (isRanged) {
+      setBonePose(rig.spine, -0.06 * wp, spineYawOffset - 0.25 * wp, 0);
+      setBonePose(rig.rightArm, -1.55 * wp, 0, 1.12);
+      setBonePose(rig.rightForeArm, 0, 0.45 * wp + 0.2, 0);
+      setBonePose(rig.leftArm, 0.15 * wp, 0, -1.18);
+      setBonePose(rig.leftForeArm, 0, -0.32, 0);
+    } else if (animState.comboIndex % 2 === 0) {
+      setBonePose(rig.spine, -0.12 * wp, spineYawOffset - 0.4 * wp, 0);
+      setBonePose(rig.rightShoulder, 0, -0.2 * wp, 0);
+      setBonePose(rig.rightArm, -1.95 * wp, -0.52 * wp, 1.02);
+      setBonePose(rig.rightForeArm, 0, 0.65 * wp + 0.25, 0);
+      setBonePose(rig.leftArm, 0.25 * wp, 0, -1.18);
+      setBonePose(rig.leftForeArm, 0, -0.32, 0);
+    } else {
+      setBonePose(rig.spine, -0.12 * wp, spineYawOffset + 0.4 * wp, 0);
+      setBonePose(rig.leftShoulder, 0, 0.2 * wp, 0);
+      setBonePose(rig.leftArm, -1.85 * wp, 0.48 * wp, -1.02);
+      setBonePose(rig.leftForeArm, 0, -0.65 * wp - 0.25, 0);
+      setBonePose(rig.rightArm, 0.25 * wp, 0, 1.18);
+      setBonePose(rig.rightForeArm, 0, 0.32, 0);
+    }
+    setBonePose(rig.leftUpLeg, -0.2 * wp, 0, 0);
+    setBonePose(rig.rightUpLeg, 0.2 * wp, 0, 0);
+    setBonePose(rig.leftLeg, 0.28 * wp, 0, 0);
+    setBonePose(rig.rightLeg, 0.18 * wp, 0, 0);
+    return;
+  }
+
+  // 3. Walk Cycle
+  if (isMoving) {
     const swing = Math.sin(t * freq);
-    rig.leftLeg.rotation.x = swing * 0.55;
-    rig.rightLeg.rotation.x = -swing * 0.55;
-    rig.leftArm.rotation.x = -swing * 0.45;
-    rig.rightArm.rotation.x = swing * 0.45;
-    rig.leftArm.rotation.z = 0;
-    rig.rightArm.rotation.z = 0;
+    setBonePose(rig.leftShoulder, 0, 0, 0);
+    setBonePose(rig.rightShoulder, 0, 0, 0);
+    setBonePose(rig.leftUpLeg, -swing * 0.58, 0, 0);
+    setBonePose(rig.rightUpLeg, swing * 0.58, 0, 0);
+    setBonePose(rig.leftLeg, Math.max(0, swing * 0.45), 0, 0);
+    setBonePose(rig.rightLeg, Math.max(0, -swing * 0.45), 0, 0);
+    setBonePose(rig.leftArm, swing * 0.45, 0, -1.18);
+    setBonePose(rig.rightArm, -swing * 0.45, 0, 1.18);
+    setBonePose(rig.leftForeArm, 0, -0.35, 0);
+    setBonePose(rig.rightForeArm, 0, 0.35, 0);
+    setBonePose(rig.spine, 0.08, spineYawOffset + swing * 0.08, 0);
+    setBonePose(rig.spine1, 0.03, swing * 0.04, 0);
+    setBonePose(rig.spine2, 0.03, swing * 0.04, 0);
+    setBonePose(rig.head, -0.05, -swing * 0.06, 0);
   } else {
-    rig.leftLeg.rotation.x = THREE.MathUtils.damp(rig.leftLeg.rotation.x, 0, 10, dt);
-    rig.rightLeg.rotation.x = THREE.MathUtils.damp(rig.rightLeg.rotation.x, 0, 10, dt);
-    rig.leftArm.rotation.x = Math.sin(t * 2) * 0.08;
-    rig.rightArm.rotation.x = -Math.sin(t * 2) * 0.08;
-    rig.leftArm.rotation.z = 0;
-    rig.rightArm.rotation.z = 0;
+    // 4. Idle Breathing Stance
+    const breath = Math.sin(t * 2.2);
+    setBonePose(rig.leftShoulder, 0, 0, 0);
+    setBonePose(rig.rightShoulder, 0, 0, 0);
+    setBonePose(rig.leftUpLeg, 0, 0, 0);
+    setBonePose(rig.rightUpLeg, 0, 0, 0);
+    setBonePose(rig.leftLeg, 0, 0, 0);
+    setBonePose(rig.rightLeg, 0, 0, 0);
+    setBonePose(rig.leftArm, breath * 0.07, 0, -1.18);
+    setBonePose(rig.rightArm, -breath * 0.07, 0, 1.18);
+    setBonePose(rig.leftForeArm, 0, -0.28, 0);
+    setBonePose(rig.rightForeArm, 0, 0.28, 0);
+    setBonePose(rig.spine, breath * 0.025, spineYawOffset, 0);
+    setBonePose(rig.spine1, breath * 0.015, 0, 0);
+    setBonePose(rig.spine2, breath * 0.015, 0, 0);
+    setBonePose(rig.head, -breath * 0.02, 0, 0);
   }
 }
 
@@ -3269,6 +5245,21 @@ export function runChampionCombatAI(ctx: EngineKitContext, ai: ChampionUnit, tar
       tryCast('W', target.x, target.z, target.id);
       tryCast('E', target.x, target.z, target.id);
       tryCast('R', target.x, target.z, target.id);
+    }
+  } else if (ai.championId === 'ariana') {
+    if (ai.arianaButterflyId) {
+      const bf = ctx.projectiles.find((p) => p.id === ai.arianaButterflyId);
+      if (bf && (bf.recastsRemaining ?? 0) > 0 && bf.hitIds.size === 0) {
+        recastArianaE(ctx, ai, 'E', bf, target.x, target.z);
+      }
+    }
+    if (dist < 6.0 && !hasActiveArianaDream(ctx, ai)) {
+      tryCast('R', (ai.x + target.x) * 0.5, (ai.z + target.z) * 0.5, target.id);
+    }
+    if (dist < 8.2) tryCast('Q', target.x, target.z, target.id);
+    if (dist < 8.5 && !ai.arianaButterflyId) tryCast('E', target.x, target.z, target.id);
+    if (dist < 7.2 && (target.drowsyTimer > 0 || target.slowTimer > 0 || target.sleepTimer > 0)) {
+      tryCast('W', target.x, target.z, target.id);
     }
   } else {
     // Taiga, Rei Zumbi, Monge, Berserk, Martins
