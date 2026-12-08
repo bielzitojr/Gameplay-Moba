@@ -4088,6 +4088,8 @@ function resetAuxBones(rig: BaseBipedRig): void {
   setBonePose(rig.head, 0, 0, 0);
   setBonePose(rig.leftShoulder, 0, 0, 0);
   setBonePose(rig.rightShoulder, 0, 0, 0);
+  setBonePose(rig.leftFoot, 0, 0, 0);
+  setBonePose(rig.rightFoot, 0, 0, 0);
 }
 
 export interface DevAnimOverride {
@@ -4582,6 +4584,8 @@ function animateGolemIdle(rig: GolemRig, t: number, spineYawOffset = 0) {
   setBonePose(rig.rightUpLeg, -0.14 + sway * 0.03, -0.06, -0.09);
   setBonePose(rig.leftLeg, 0.30 + breath * 0.02, 0, 0);
   setBonePose(rig.rightLeg, 0.22 + breath * 0.02, 0, 0);
+  setBonePose(rig.leftFoot, 0, 0, 0);
+  setBonePose(rig.rightFoot, 0, 0, 0);
 }
 
 function animateGolemRun(
@@ -4624,6 +4628,8 @@ function animateGolemRun(
   setBonePose(rig.rightUpLeg, rightThigh, 0, -0.07);
   setBonePose(rig.leftLeg, leftKnee, 0, 0);
   setBonePose(rig.rightLeg, rightKnee, 0, 0);
+  setBonePose(rig.leftFoot, 0, 0, 0);
+  setBonePose(rig.rightFoot, 0, 0, 0);
 }
 
 /**
@@ -4684,58 +4690,69 @@ function animateGolemQFlex(rig: GolemRig, p: number, spineYawOffset = 0) {
   setBonePose(rig.rightUpLeg, THREE.MathUtils.lerp(thighX, -0.14, rec), -0.06 * rec, -0.09);
   setBonePose(rig.leftLeg, THREE.MathUtils.lerp(kneeX, 0.30, rec), 0, 0);
   setBonePose(rig.rightLeg, THREE.MathUtils.lerp(kneeX, 0.22, rec), 0, 0);
+  setBonePose(rig.leftFoot, 0, 0, 0);
+  setBonePose(rig.rightFoot, 0, 0, 0);
 }
 
 /**
- * E — Sobrecarga Metálica (0.85s):
- * 1. Crosses both arms cleanly in front of chest forming an X
- * 2. Tilts torso laterally while lifting right leg for impact preparation
- * 3. Slams foot onto ground with heavy weight transfer (contact at p = 0.50)
- * 4. Uncrosses arms and smoothly stabilizes posture back to idle
+ * E — Sobrecarga Metálica (0.85s, inspiração Sumô / Shiko):
+ * - Upright, athletic sumo trunk (no exaggerated forward hunch when viewed from the side)
+ * - Nearly vertical shins with knees bent forward and soles flat on the ground
+ * - Supporting left foot stays firmly glued to the floor while right leg lifts cleanly up & outward
+ * - Heavy symmetric sumo stomp at p = 0.50 as arms sweep open from crossed X guard
  */
 function animateGolemEStomp(rig: GolemRig, p: number, spineYawOffset = 0) {
-  const crossIn = THREE.MathUtils.smoothstep(p, 0.0, 0.24);
-  const uncross = THREE.MathUtils.smoothstep(p, 0.56, 0.90);
+  const crossIn = THREE.MathUtils.smoothstep(p, 0.0, 0.22);
+  const uncross = THREE.MathUtils.smoothstep(p, 0.52, 0.88);
   const xHold = crossIn * (1 - uncross);
 
-  const liftLeg = THREE.MathUtils.smoothstep(p, 0.14, 0.38) * (1 - THREE.MathUtils.smoothstep(p, 0.40, 0.50));
-  const stompHit = THREE.MathUtils.smoothstep(p, 0.44, 0.52) * (1 - THREE.MathUtils.smoothstep(p, 0.66, 1.0));
-  const flingOpen = Math.sin(THREE.MathUtils.clamp((p - 0.52) / 0.34, 0, 1) * Math.PI);
+  const squat = THREE.MathUtils.smoothstep(p, 0.0, 0.24) * (1 - THREE.MathUtils.smoothstep(p, 0.68, 1.0));
+  const liftLeg = THREE.MathUtils.smoothstep(p, 0.16, 0.38) * (1 - THREE.MathUtils.smoothstep(p, 0.40, 0.50));
+  const stompHit = THREE.MathUtils.smoothstep(p, 0.44, 0.52) * (1 - THREE.MathUtils.smoothstep(p, 0.68, 1.0));
+  const flingOpen = Math.sin(THREE.MathUtils.clamp((p - 0.50) / 0.36, 0, 1) * Math.PI);
   const rec = THREE.MathUtils.smoothstep(p, 0.68, 1.0);
 
+  // Exact height drop matching bent thigh + near-vertical shin so planted feet stay solidly on y = 0
   if (!rig.bodyGroup.userData.devEdited) {
-    rig.bodyGroup.position.y = -0.05 + liftLeg * 0.06 - stompHit * 0.18;
+    rig.bodyGroup.position.y = -0.05 - 0.098 * squat - 0.042 * stompHit;
   }
 
-  // Lateral lean accompanying lifted leg, then forceful downward weight transfer at stomp
-  const latTilt = liftLeg * 0.16 - stompHit * 0.05;
-  setBonePose(rig.hips, THREE.MathUtils.lerp(0.04, 0.16, stompHit), 0.12 * (1 - xHold) + rec * 0.12, latTilt);
+  // Pelvis stays upright (hipsX = 0.04) so legs never get thrown backward behind the body
+  const hipsX = 0.04;
+  const balanceLean = -0.10 * liftLeg;
+  setBonePose(
+    rig.hips,
+    hipsX,
+    0.12 * (1 - squat) - 0.06 * liftLeg,
+    -0.03 * liftLeg
+  );
+  // Proud, balanced sumo chest (only slight athletic lean at stomp, never hunched forward)
   setBonePose(
     rig.spine,
-    THREE.MathUtils.lerp(0.14 - liftLeg * 0.06, 0.34, stompHit),
-    spineYawOffset - 0.08 * rec,
-    latTilt * 0.85
+    0.14 - 0.04 * squat + 0.08 * stompHit,
+    spineYawOffset - 0.08 * (1 - squat),
+    balanceLean
   );
-  setBonePose(rig.spine1, THREE.MathUtils.lerp(0.07, 0.15, stompHit), -0.04 * rec, latTilt * 0.35);
-  setBonePose(rig.spine2, THREE.MathUtils.lerp(0.05, 0.10, stompHit), 0, 0);
-  setBonePose(rig.head, THREE.MathUtils.lerp(-0.18, -0.26, stompHit), 0, -latTilt * 0.75);
+  setBonePose(rig.spine1, 0.07 - 0.02 * squat + 0.03 * stompHit, -0.04 * (1 - squat), balanceLean * 0.35);
+  setBonePose(rig.spine2, 0.05 - 0.02 * squat + 0.02 * stompHit, 0, 0);
+  setBonePose(rig.head, -0.18 + 0.04 * squat - 0.04 * stompHit, 0, -balanceLean * 0.7);
 
   const shrug = 0.05 + xHold * 0.16 + flingOpen * 0.12;
-  setBonePose(rig.leftShoulder, 0, xHold * 0.18 - flingOpen * 0.15, shrug);
-  setBonePose(rig.rightShoulder, 0, -xHold * 0.18 + flingOpen * 0.15, -shrug);
+  setBonePose(rig.leftShoulder, 0, xHold * 0.18 - flingOpen * 0.18, shrug);
+  setBonePose(rig.rightShoulder, 0, -xHold * 0.18 + flingOpen * 0.18, -shrug);
 
-  // Arms: Idle -> Distinct X across chest -> Powerfully uncross outward -> Idle
+  // Arms: Idle -> Distinct X across chest -> Powerfully sweep down/open on sumo stomp -> Idle
   const idleArmLX = -0.24;
   const idleArmRX = -0.32;
   const crossArmLX = -0.92;
-  const crossArmRX = -1.04; // Right arm slightly forward of left so crossed forearms never clip
-  const openArmX = -0.48;
+  const crossArmRX = -1.04;
+  const openArmX = -0.26;
 
   const armLX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(idleArmLX, openArmX, flingOpen), crossArmLX, xHold);
   const armRX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(idleArmRX, openArmX, flingOpen), crossArmRX, xHold);
-  const armLY = THREE.MathUtils.lerp(-0.12 + flingOpen * 0.25, -0.45, xHold);
-  const armRY = THREE.MathUtils.lerp(0.12 - flingOpen * 0.25, 0.45, xHold);
-  const armZ = THREE.MathUtils.lerp(0.94 - flingOpen * 0.26, 0.85, xHold);
+  const armLY = THREE.MathUtils.lerp(-0.12 + flingOpen * 0.30, -0.45, xHold);
+  const armRY = THREE.MathUtils.lerp(0.12 - flingOpen * 0.30, 0.45, xHold);
+  const armZ = THREE.MathUtils.lerp(0.94 - flingOpen * 0.34, 0.85, xHold);
 
   setBonePose(rig.leftArm, armLX, armLY, -armZ);
   setBonePose(rig.rightArm, armRX, armRY, armZ);
@@ -4747,16 +4764,47 @@ function animateGolemEStomp(rig: GolemRig, p: number, spineYawOffset = 0) {
   setBonePose(rig.leftForeArm, 0, foreLY, foreLZ);
   setBonePose(rig.rightForeArm, 0, foreRY, foreRZ);
 
-  // Legs: Left plant bends smoothly to absorb weight; Right leg lifts high then stomps hard
-  const leftUpX = THREE.MathUtils.lerp(-0.20, -0.34, stompHit);
-  const leftKnee = THREE.MathUtils.lerp(0.30 + liftLeg * 0.16, 0.62, stompHit);
-  setBonePose(rig.leftUpLeg, leftUpX, 0.06 * rec, 0.09 + liftLeg * 0.06);
+  // Left supporting leg: thigh drives forward (-0.66..-0.78), shin stays near vertical (+0.08..+0.14 world angle)
+  const leftUpX = -0.20 - 0.44 * squat - 0.14 * stompHit;
+  const leftUpY = 0.06 * rec + 0.20 * squat;
+  const leftUpZ = 0.09 + 0.13 * squat + 0.04 * stompHit;
+  const leftKnee = 0.30 + 0.42 * squat + 0.16 * stompHit;
+  setBonePose(rig.leftUpLeg, leftUpX, leftUpY, leftUpZ);
   setBonePose(rig.leftLeg, leftKnee, 0, 0);
 
-  const rightUpX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(-0.14, -0.28, stompHit), -1.18, liftLeg);
-  const rightKnee = THREE.MathUtils.lerp(THREE.MathUtils.lerp(0.22, 0.54, stompHit), 1.32, liftLeg);
-  setBonePose(rig.rightUpLeg, rightUpX, -0.06 * rec, -0.09 - liftLeg * 0.06);
+  // Keep left foot flat & planted horizontally on the pavement
+  const leftShinWorldX = hipsX + leftUpX + leftKnee;
+  setBonePose(
+    rig.leftFoot,
+    THREE.MathUtils.lerp(0, -leftShinWorldX * 0.85, squat),
+    0,
+    THREE.MathUtils.lerp(0, -(leftUpZ - 0.09) * 0.75, squat)
+  );
+
+  // Right stomping leg: symmetric wide sumo squat base, lifting cleanly forward+outward with vertical hanging shin
+  const baseRightUpX = -0.14 - 0.50 * squat - 0.14 * stompHit;
+  const baseRightUpY = -0.06 * rec - 0.20 * squat;
+  const baseRightUpZ = -0.09 - 0.13 * squat - 0.04 * stompHit;
+  const baseRightKnee = 0.22 + 0.50 * squat + 0.16 * stompHit;
+
+  const rightUpX = THREE.MathUtils.lerp(baseRightUpX, -1.26, liftLeg);
+  const rightUpY = THREE.MathUtils.lerp(baseRightUpY, -0.28, liftLeg);
+  const rightUpZ = THREE.MathUtils.lerp(baseRightUpZ, -0.42, liftLeg);
+  const rightKnee = THREE.MathUtils.lerp(baseRightKnee, 1.30, liftLeg);
+
+  setBonePose(rig.rightUpLeg, rightUpX, rightUpY, rightUpZ);
   setBonePose(rig.rightLeg, rightKnee, 0, 0);
+
+  // Keep right foot flat on the ground in squat/stomp, relaxed slightly while lifted in mid-air
+  const rightShinWorldX = hipsX + baseRightUpX + baseRightKnee;
+  const groundedRightFootX = THREE.MathUtils.lerp(0, -rightShinWorldX * 0.85, squat);
+  const groundedRightFootZ = THREE.MathUtils.lerp(0, -(baseRightUpZ + 0.09) * 0.75, squat);
+  setBonePose(
+    rig.rightFoot,
+    THREE.MathUtils.lerp(groundedRightFootX, 0.16, liftLeg),
+    0,
+    THREE.MathUtils.lerp(groundedRightFootZ, 0.10, liftLeg)
+  );
 }
 
 /**
@@ -4831,6 +4879,8 @@ function animateGolemHitReact(
   setBonePose(rig.rightUpLeg, -0.14 - 0.11 * impact, -0.06, -0.09);
   setBonePose(rig.leftLeg, 0.30 + 0.18 * impact, 0, 0);
   setBonePose(rig.rightLeg, 0.22 + 0.18 * impact, 0, 0);
+  setBonePose(rig.leftFoot, 0, 0, 0);
+  setBonePose(rig.rightFoot, 0, 0, 0);
 }
 
 /**
@@ -4858,6 +4908,8 @@ function animateGolemAirborne(rig: GolemRig, spineYawOffset = 0) {
   setBonePose(rig.rightUpLeg, -0.38, 0, -0.12);
   setBonePose(rig.leftLeg, 0.85, 0, 0);
   setBonePose(rig.rightLeg, 0.62, 0, 0);
+  setBonePose(rig.leftFoot, 0, 0, 0);
+  setBonePose(rig.rightFoot, 0, 0, 0);
 }
 
 interface GolemBlendCache {
@@ -4881,8 +4933,10 @@ function getGolemRigBones(rig: GolemRig): Array<BonePoseBinding | null> {
     rig.rightForeArm,
     rig.leftUpLeg,
     rig.leftLeg,
+    rig.leftFoot,
     rig.rightUpLeg,
     rig.rightLeg,
+    rig.rightFoot,
   ];
 }
 

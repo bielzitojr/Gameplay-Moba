@@ -38,6 +38,8 @@ export interface BaseBipedRig {
   leftLeg: BonePoseBinding | null;
   rightUpLeg: BonePoseBinding | null;
   rightLeg: BonePoseBinding | null;
+  leftFoot: BonePoseBinding | null;
+  rightFoot: BonePoseBinding | null;
   rightHandSocket: THREE.Group;
   backSocket: THREE.Group;
   rightHandBoneSocket?: THREE.Group;
@@ -353,6 +355,8 @@ function buildStandardGLBBiped(
     leftLeg: null,
     rightUpLeg: null,
     rightLeg: null,
+    leftFoot: null,
+    rightFoot: null,
     rightHandSocket,
     backSocket,
     materials: [],
@@ -404,6 +408,8 @@ function buildStandardGLBBiped(
       targetRig.leftLeg = bindBone(bodyGroup, inst, 'mixamorigLeftLeg');
       targetRig.rightUpLeg = bindBone(bodyGroup, inst, 'mixamorigRightUpLeg');
       targetRig.rightLeg = bindBone(bodyGroup, inst, 'mixamorigRightLeg');
+      targetRig.leftFoot = bindBone(bodyGroup, inst, 'mixamorigLeftFoot');
+      targetRig.rightFoot = bindBone(bodyGroup, inst, 'mixamorigRightFoot');
 
       targetRig.neckBone = findBoneNode(inst, 'mixamorigNeck') ?? findBoneNode(inst, 'mixamorigSpine2');
       targetRig.leftHandBone = findBoneNode(inst, 'mixamorigLeftHand');
